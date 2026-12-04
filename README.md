@@ -1,48 +1,48 @@
 # ZoZo
 
-Aplicativo web de finanças pessoais que reúne contas, cartões, orçamento e investimentos em um só lugar. Inclui o **Zo**, assistente de IA para consultar e organizar as finanças em português.
+A personal finance web app that brings accounts, credit cards, budgets, and investments together in one place. Includes **Zo**, an AI assistant for managing and exploring your finances through requests in Portuguese.
 
-[Acessar o ZoZo](https://usezozo.com.br) · [Portfólio](https://usezozo.com.br/portfolio) · [Demonstração do app](https://youtu.be/4KeX_76VZ1g) · [Demonstração do Zo](https://youtu.be/hNIULVYF02g)
+[Open ZoZo](https://usezozo.com.br) · [Portfolio](https://usezozo.com.br/portfolio) · [App demo](https://youtu.be/4KeX_76VZ1g) · [Zo demo](https://youtu.be/hNIULVYF02g)
 
-## Sobre o projeto
+## About the project
 
-O ZoZo nasceu da necessidade de substituir quatro planilhas usadas na gestão financeira pessoal e familiar. O objetivo é reduzir lançamentos repetidos e oferecer uma visão integrada das despesas, dos saldos e do orçamento. O projeto foi desenvolvido por Lukas Del Piero Barros com apoio de agentes de IA na implementação e na revisão do código.
+ZoZo was created to replace four spreadsheets used to manage personal and household finances. Its goal is to reduce repetitive data entry and provide a unified view of expenses, balances, and budgets. The project was developed by Lukas Del Piero Barros with AI agents supporting implementation and code review.
 
-## Funcionalidades
+## Features
 
-- **Controle financeiro:** receitas, despesas, transferências, estornos, parcelas e recorrências.
-- **Contas e patrimônio:** contas bancárias, cartões de crédito, empréstimos e investimentos.
-- **Planejamento:** orçamento por categoria e painel com gastos, patrimônio e próximos pagamentos.
-- **Gestão por pessoa:** perfis, divisão de despesas e geração de faturas em PDF ou imagem, com QR Code Pix.
-- **Importação e moedas:** extratos CSV e OFX, exportação CSV e contas em real, euro e dólar.
+- **Transaction management:** income, expenses, transfers, refunds, installments, and recurring transactions.
+- **Accounts and assets:** bank accounts, credit cards, loans, and investments.
+- **Budgeting:** category budgets and a dashboard with spending, net worth, and upcoming payments.
+- **Shared expenses:** individual profiles, expense splitting, and billing statements exported as PDFs or images, with Pix payment QR codes.
+- **Imports and currencies:** CSV and OFX statement imports, CSV exports, and accounts in Brazilian reais, euros, and US dollars.
 
-Alguns recursos, como perfis, faturas e múltiplas moedas, dependem de habilitação por conta.
+Some features, including profiles, billing statements, and multiple currencies, require account-level enablement.
 
-## Assistente Zo
+## Zo assistant
 
-O Zo interpreta pedidos como “compra de 80 reais na farmácia ontem no Nubank” para preparar lançamentos, consultar dados e organizar transações. Quando faltam informações, solicita os detalhes necessários.
+Zo interprets requests in Portuguese—such as “an 80-real purchase at the pharmacy yesterday on Nubank”—to prepare entries, retrieve financial information, and organize transactions. When information is missing, it asks for the necessary details.
 
-As alterações exigem confirmação em um resumo na interface e podem ser desfeitas durante a conversa. O assistente utiliza o Cloudflare Workers AI; senhas, códigos de verificação e chaves Pix são tratados nas telas de configurações.
+Changes require confirmation through an on-screen summary and can be undone during the conversation. The assistant runs on Cloudflare Workers AI; passwords, verification codes, and Pix keys are handled through dedicated settings screens.
 
-## Segurança
+## Security
 
-Os dados financeiros são criptografados no navegador com **AES-256-GCM** antes de serem armazenados. O aplicativo oferece derivação de chave com **Argon2id**, autenticação em duas etapas, códigos de recuperação e verificação por **WebAuthn**.
+Financial data is encrypted in the browser using **AES-256-GCM** before storage. The app supports **Argon2id** key derivation, two-factor authentication, recovery codes, and **WebAuthn** verification.
 
-A recuperação de senha utiliza uma cópia protegida da chave. A proteção avançada desativa esse mecanismo. Detalhes da arquitetura e dos controles estão em [Segurança](docs/SEGURANCA.md).
+Password recovery relies on a protected copy of the encryption key. Advanced protection disables this mechanism. See [Security](docs/SEGURANCA.md) for details about the architecture and security controls.
 
-## Tecnologias
+## Tech stack
 
-| Camada | Tecnologias |
+| Layer | Technologies |
 |---|---|
-| Interface | TypeScript, Vite e Tailwind CSS |
-| API | Python no Cloudflare Workers; FastAPI e Pydantic na prévia |
-| Banco de dados | Cloudflare D1; SQLite no desenvolvimento local |
-| Inteligência artificial | Cloudflare Workers AI |
-| Serviços | Cloudflare Turnstile e Resend |
+| Frontend | TypeScript, Vite, and Tailwind CSS |
+| API | Python on Cloudflare Workers; FastAPI and Pydantic in the preview environment |
+| Database | Cloudflare D1; SQLite for local development |
+| AI | Cloudflare Workers AI |
+| Services | Cloudflare Turnstile and Resend |
 
-## Execução local
+## Local development
 
-Requisitos: Node.js com npm e Python 3.12 ou superior. Execute os comandos na pasta que contém o `package.json`:
+Requirements: Node.js with npm and Python 3.12 or later. Run these commands from the directory containing `package.json`:
 
 ```bash
 npm ci
@@ -50,26 +50,26 @@ npm run build
 python api/dev/servidor_local.py
 ```
 
-Acesse [localhost:8787](http://127.0.0.1:8787) e cadastre uma conta local. Para desenvolver a interface com recarga automática, mantenha o servidor ativo e execute `npm run dev` em outro terminal. A interface estará em [localhost:5173](http://127.0.0.1:5173).
+Open [localhost:8787](http://127.0.0.1:8787) and create a local account. To develop the frontend with hot reload, keep the server running and execute `npm run dev` in another terminal. The frontend will be available at [localhost:5173](http://127.0.0.1:5173).
 
-As opções para configurar o Zo e as integrações locais estão em [servidor_local.py](api/dev/servidor_local.py).
+Configuration options for Zo and local integrations are documented in [servidor_local.py](api/dev/servidor_local.py).
 
-## Verificações
+## Checks
 
 ```bash
 npm run typecheck
 npm test
 ```
 
-Para os testes da API, com o gerenciador `uv` instalado:
+To run the API tests with the `uv` package manager installed:
 
 ```bash
 cd api
 uv run python -m unittest discover -s tests -v
 ```
 
-## Documentação e autoria
+## Documentation and author
 
-Consulte o [histórico de versões e guia técnico](LEIA-ME.md) e a [documentação complementar](docs).
+See the [version history and technical guide](LEIA-ME.md) and [additional documentation](docs).
 
-**Lukas Del Piero Barros** · [LinkedIn](https://www.linkedin.com/in/lukasdelpiero/) · [Portfólio](https://usezozo.com.br/portfolio)
+**Lukas Del Piero Barros** · [LinkedIn](https://www.linkedin.com/in/lukasdelpiero/) · [Portfolio](https://usezozo.com.br/portfolio)

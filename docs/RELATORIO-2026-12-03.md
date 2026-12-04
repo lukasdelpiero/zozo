@@ -1,6 +1,6 @@
 # Relatório final · 03/12/2026
 
-Este relatório cobre seis pedidos de função, as três auditorias do Codex (UI/UX, segurança do back-end e Zo) e o feedback de um usuário. Tudo está no branch `correcao-login-e-seguranca`, **sem commit**: nada foi publicado.
+Este relatório cobre seis pedidos de função, as três auditorias do Codex (UI/UX, segurança do back-end e Zo) e o feedback de um usuário. Tudo está no branch `correcao-login-e-seguranca` (PR #4, commit `998cf7b` depois da reescrita do histórico). Nada foi publicado em produção. A seção 10 registra o que mudou em 04/12.
 
 ## 1. Situação das verificações
 
@@ -87,23 +87,20 @@ Também corrigi a frase do `CLAUDE.md` que dizia que o formulário era o único 
 
 ## 7. Feedback do usuário
 
-**1. O backup diário ficava como artifact num repositório público.** Correto, e aplicado. O workflow não sobe mais artifact: exige `RCLONE_CONFIG` e `RCLONE_DESTINO` e apaga a cópia local no fim. O script `api/dev/baixar_backup.ps1` saiu e o `docs/RESTAURACAO.md` foi reescrito.
+**1. O backup diário ficava como artifact num repositório público.** Correto, e aplicado. O workflow não sobe mais artifact: exige `RCLONE_CONFIG` e `RCLONE_DESTINO` e apaga a cópia local no fim. O script `api/dev/baixar_backup.ps1` saiu e o `docs/RESTAURACAO.md` foi reescrito. Essas três mudanças também estão sozinhas no PR #5, para chegarem à `main` sem esperar o PR #4. O rclone foi configurado em 04/12 (seção 10).
 
-> **Atenção.** Até você configurar o rclone, o backup diário **falha de propósito**: é melhor falhar à vista do que publicar o banco. O artifact é cifrado com age, mas não precisa ficar exposto.
+> **Atenção.** Sem o rclone configurado, o backup diário **falha de propósito**: é melhor falhar à vista do que publicar o banco. O artifact é cifrado com age, mas não precisa ficar exposto.
 
-**2. E-mails autorizados num commit antigo do `wrangler.toml`.** O feedback procede. Os commits de `4c2ef62` (estado inicial) até `15cda20` (que removeu a lista) têm a lista no histórico. Não reescrevi o histórico, porque é destrutivo e precisa da sua decisão:
+**2. E-mails autorizados num commit antigo do `wrangler.toml`.** O feedback procede. Os commits do estado inicial até o que removeu a lista tinham dois endereços pessoais no `api/wrangler.toml`. Não havia senha nem chave no trecho, só endereços.
 
-- **Reescrever** (`git filter-repo` mais `push --force` em todos os branches): troca os hashes de todos os commits, quebra clones e PRs abertos, e não apaga cópias que já existem (forks, caches, quem já clonou). O GitHub mantém commits antigos acessíveis pelo hash até o suporte limpar.
-- **Aceitar e avisar** as duas pessoas cujos e-mails aparecem. Não há senha nem chave no trecho, só endereços.
-
-Minha recomendação é aceitar e avisar. O ganho de reescrever é pequeno quando o repositório já é público há semanas. Se preferir reescrever, eu preparo o passo a passo e você executa.
+**Decisão: reescrever.** Você reescreveu o histórico em 04/12 (`git filter-branch` só no `api/wrangler.toml` dos commits afetados, depois `push --force` em todos os branches). O código final de cada branch ficou idêntico, e todos os hashes mudaram. Os dois citados antes agora são `577035a` (estado inicial, era `4c2ef62`) e `cd457f8` (remoção da lista, era `15cda20`). O que ainda falta está na seção 10.
 
 **3. As correções de 03/11 não estão na `main`.** Procede. Estão no PR #4 (`correcao-login-e-seguranca`), aberto. O merge e a publicação são seus (seção 8).
 
 ## 8. O que fica com você, passo a passo
 
-1. **Revisar e commitar** estas mudanças. Posso fazer o commit e o push no PR #4 quando você pedir.
-2. **Configurar o rclone** no GitHub (Settings › Secrets and variables › Actions), seguindo a seção 0 do `docs/RESTAURACAO.md`. Os segredos são `RCLONE_CONFIG` e `RCLONE_DESTINO`. Depois rode o workflow "backup-d1" à mão e confira se o arquivo chegou na nuvem.
+1. ~~Revisar e commitar~~ Feito em 04/12, no PR #4.
+2. ~~Configurar o rclone~~ Feito em 04/12, e o PR #5 já foi mesclado (seção 10). **Falta:** rodar o workflow "backup-d1" à mão e confirmar que o arquivo chegou ao Drive e abre com a chave.
 3. **Apagar os artifacts antigos**, só depois do primeiro backup na nuvem dar certo:
 
    ```powershell
@@ -112,7 +109,7 @@ Minha recomendação é aceitar e avisar. O ganho de reescrever é pequeno quand
    ```powershell
    gh api -X DELETE repos/lukasdelpiero/zozo/actions/artifacts/<id>
    ```
-4. **Decidir sobre o histórico** (feedback 2).
+4. ~~Decidir sobre o histórico~~ Reescrito em 04/12, e o ruleset "Noforce" foi religado. **Falta:** pedir ao suporte do GitHub a limpeza das cópias antigas (seção 10).
 5. **Publicar na prévia e testar** com `.\api\publicar.ps1 previa`:
    - cadastro, login e qualquer coisa que use e-mail ou Turnstile (F05 no Pyodide);
    - pagar fatura escolhendo a fatura;
@@ -130,5 +127,44 @@ Minha recomendação é aceitar e avisar. O ganho de reescrever é pequeno quand
 - **DEZ-06, máscara melhor mas imperfeita.** "senha abc" (sem separador, sem dígito nem símbolo) não é mais escondido. Foi a troca para não cortar perguntas comuns. O aviso do Zo já diz que a detecção não é perfeita.
 - **DEZ-07.** Um CSV com milhar separado por espaço ("1 234,56") agora fica de fora e aparece como linha ignorada, em vez de virar um número possivelmente errado.
 - **DEZ-05.** Um lançamento digitado à mão, igual a um item de OFX com FITID, absorve esse item, que conta como repetido. É o mesmo critério que o CSV já usava.
-- **Backup parado até o rclone ser configurado** (seção 7).
+- **Backup na nuvem ainda sem prova.** O rclone e os segredos estão prontos, mas nenhum backup passou pelo caminho novo. O PR #5 já está na `main`, então o workflow não publica mais artifact.
+- **Commits antigos ainda acessíveis.** Os seis commits com os e-mails continuam abrindo pelo hash no GitHub, por meio dos PRs 1 a 4, até o suporte limpar.
 - **D08, D10, D11, D12 e DEZ-11 continuam abertos**, como dívida registrada.
+
+## 10. Atualização de 04/12/2026
+
+**Commit e PRs**
+- O trabalho deste relatório entrou no PR #4. Depois da reescrita, o commit é o `998cf7b`.
+- O PR #4 passou a ter conflito no `README.md`. A `main` recebeu em 02/12 o README em inglês, e o commit do PR levou um rascunho em português que estava sem versionamento. O PR agora usa o mesmo README da `main`.
+- O PR #5 (`backup-sem-artifact`) leva só o workflow do backup, o `docs/RESTAURACAO.md` e a remoção do `baixar_backup.ps1`.
+- Testes repetidos antes do commit: 225 de 225 no `npm test` (inclui os 25 do portfólio), 182 de 182 na API, typecheck e mypy sem erros.
+
+**Backup**
+- A chave do age abre o backup de 03/12. A chave pública cadastrada no GitHub (`BACKUP_AGE_RECIPIENT`) foi recalculada da chave privada em 04/12.
+- O remoto `zozo-backup` do rclone usa um client ID próprio no Google Cloud, porque o compartilhado do rclone está sendo desativado. O escopo é `drive.file`, e o app está publicado ("In production"), para que a autorização não expire em 7 dias.
+- Os cinco segredos estão cadastrados: `BACKUP_AGE_RECIPIENT`, `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN`, `RCLONE_CONFIG` e `RCLONE_DESTINO`.
+- O token do rclone apareceu no terminal no fim do `rclone config`. Recomendação: remover o acesso do app em myaccount.google.com/connections, rodar `rclone config reconnect zozo-backup:`, criar a pasta de novo e atualizar `RCLONE_CONFIG` e `RCLONE_DESTINO`.
+
+**Histórico reescrito (conferido num clone novo do GitHub)**
+- Branches: nenhum commit alcançável tem os dois endereços. Não há tags nem forks.
+- O endereço de contato do portfólio continua no código e nos metadados dos commits. Ele é público de propósito e não fazia parte da reescrita.
+- O GitHub não deixa atualizar as referências de PRs fechados. Os seis commits antigos continuam abrindo pelo hash, por meio de `refs/pull/1`, `2` e `3/head` e da prévia de merge antiga do PR #4 (`refs/pull/4/merge`). Só o suporte do GitHub remove essas cópias:
+
+| Commit antigo | Assunto | Hash novo |
+|---|---|---|
+| `4c2ef623e9b4f753291a25c726b0d9e57972dcbc` | ZoZo 2.0.0 (estado inicial) | `577035a` |
+| `2c56ffaf11b9f72bbaf2c266fe9cc3cbe126c019` | Corrige login silencioso e reforça segurança | `2054319` |
+| `0376b5f723a245d08a447cfed3e15c504b75e28f` | Login mostra o e-mail do Cloudflare Access | `49b0683` |
+| `bbebfb4820310b5f2ec001b34e9b7532169278cb` | ZoZo 2.1: login próprio, 2FA… | `1cd856e` |
+| `b5b18e67c6888a616a52680ef5a7eb4f04bc4439` | ZoZo 2.2: tela de login nova… | `9b66aa2` |
+| `da69cb5bef77f719219020eb3a31e7c35b6d6f91` | Identidade visual: botões com gradiente… | `2728e85` |
+
+- O checkout local foi alinhado ao GitHub. O branch local `backup-sem-artifact` ainda era a versão antiga (mesma árvore) e agora aponta para a reescrita.
+- O ruleset "Noforce" do repositório, desligado para a reescrita, foi religado em 04/12.
+
+**O que fica com você**
+1. Enviar o pedido de remoção de dados sensíveis ao suporte do GitHub, com o repositório, os PRs 1 a 4 e os seis hashes acima.
+2. ~~Religar o ruleset "Noforce"~~ Feito em 04/12.
+3. ~~Fazer o merge do PR #5~~ Feito em 04/12 (o workflow da `main` não publica mais artifact). **Falta:** rodar o backup à mão, conferir a cópia no Drive e depois apagar os artifacts antigos.
+4. Trocar o token do rclone, como descrito acima.
+5. Seguir os passos 5 a 7 da seção 8 (prévia, versão e produção).
