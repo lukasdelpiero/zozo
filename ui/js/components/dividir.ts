@@ -6,6 +6,8 @@
    percentual de uma parte reajusta as outras na mesma proporção, então a soma fecha sempre ·
    categoria e perfil em todas as partes · perfis sem repetição ·
    nomes e categorias podem repetir · recorrente: origem → uma série por parte; ocorrência → só aquele mês.
+   Transação ainda não criada (opcoes.aoConfirmar): a janela só devolve as partes; quem chama grava a transação e a
+   divisão juntas, numa gravação só.
    TypeScript: tipos em src/globais.d.ts (ZoZoDividir).
    ============================================================= */
 (function (ZoZo: ZoZoGlobal) {
@@ -57,16 +59,17 @@
     acoes: "tw:flex tw:gap-2",
   };
 
-  function abrir(original: LancamentoTela, ctx: ContextoApp, aoTerminar?: (id: string) => void): void {
+  function abrir(original: LancamentoTela, ctx: ContextoApp, aoTerminar?: (id: string) => void, opcoes?: OpcoesDividir): void {
+    const o = opcoes || {};
     // categorias e perfis das pílulas e dos menus: carregados antes (a divisão pode abrir de qualquer tela)
     const dados = store.get().data;
     if (!dados.categorias || !dados.perfis) {
       Promise.all([ctx.loadData("categorias", A.getCategorias), ctx.loadData("perfis", A.getPerfis)])
-        .then(() => abrir(original, ctx, aoTerminar)).catch((e: ErroPonte) => ctx.toast(e.friendly, { tone: "error" }));
+        .then(() => abrir(original, ctx, aoTerminar, opcoes)).catch((e: ErroPonte) => ctx.toast(e.friendly, { tone: "error" }));
       return;
     }
     const st = store.get();
-    const todos = (st.data.lancamentos && st.data.lancamentos.lancamentos) || [];
+    const todos = o.aoConfirmar ? [] : (st.data.lancamentos && st.data.lancamentos.lancamentos) || [];
     // categorias e perfis lidos do estado na hora: uma categoria ou um perfil criado no meio da divisão já aparece
     const catsAtuais = () => { const d = store.get().data.categorias; return (d && d.categorias) || []; };
     const perfisAtuais = () => { const d = store.get().data.perfis; return (d && d.perfis) || []; };
@@ -77,9 +80,11 @@
     const data = base.data;
 
     // Estado: partes e modo (igual | personalizado)
-    let partes: Parte[] = membros.map((l) => ({ descricao: l.descricao, data: l.data, categoriaId: l.categoriaId || null, perfilId: l.perfilId || null, c: Math.round(l.valor * 100), cP: Math.round(l.valor * 100) }));
+    let partes: Parte[] = o.partes && o.partes.length
+      ? o.partes.map((p) => ({ descricao: p.descricao, data, categoriaId: p.categoriaId, perfilId: p.perfilId, c: Math.round(p.valor * 100), cP: Math.round(p.valor * 100) }))
+      : membros.map((l) => ({ descricao: l.descricao, data: l.data, categoriaId: l.categoriaId || null, perfilId: l.perfilId || null, c: Math.round(l.valor * 100), cP: Math.round(l.valor * 100) }));
     if (partes.length < 2) partes.push(Object.assign({}, partes[0]));          // começa com duas partes (perfil repetido)
-    let modo: Modo = membros.length > 1 && !partes.every((p) => Math.abs(p.c - partes[0].c) <= 1) ? "personalizado" : "igual";
+    let modo: Modo = (membros.length > 1 || (o.partes && o.partes.length > 1)) && !partes.every((p) => Math.abs(p.c - partes[0].c) <= 1) ? "personalizado" : "igual";
     const igualar = () => {
       const n = partes.length, b = Math.floor(total / n), r = total - b * n;
       partes.forEach((p, i) => { p.c = b + (i < r ? 1 : 0); });
@@ -239,6 +244,8 @@
           const ativo = document.activeElement as HTMLElement | null; if (ativo && corpo.contains(ativo)) ativo.blur();    // conclui a edição em andamento
           const erros = validar();
           if (erros.length) { mount(erroEl, h("ul", null, erros.map((e) => h("li", null, e)))); return; }
+          const lista: ParteDivisao[] = partes.map((p) => ({ descricao: p.descricao, data: p.data, categoriaId: p.categoriaId as string, perfilId: p.perfilId as string, valor: p.c / 100 }));
+          if (o.aoConfirmar) { api.fechar(); o.aoConfirmar(lista); return; }        // ainda não criada: quem chama grava tudo junto
           btn.disabled = true;
           ctx.bridge.request(A.dividirLancamento, { id: base.id, partes: partes.map((p) => ({ descricao: p.descricao, data: p.data, categoriaId: p.categoriaId, perfilId: p.perfilId, valor: p.c / 100 })) })
             .then(() => { api.fechar(); ctx.toast(partes.length > 1 ? "Transação dividida." : "Divisão desfeita."); return ctx.recarregarTudo().then(() => aoTerminar && aoTerminar(base.id)); })
@@ -250,7 +257,7 @@
             h("div", { class: T.restante }, h("span", null, "Restante para dividir"), restanteEl),
             h("div", { class: T.acoes },
               UI.Button("Cancelar", { onClick: () => api.fechar() }),
-              UI.Button("Salvar", { variant: "primary", onClick: (e: MouseEvent) => salvar(e.currentTarget as HTMLButtonElement) }))));
+              UI.Button(o.aoConfirmar ? "Confirmar" : "Salvar", { variant: "primary", onClick: (e: MouseEvent) => salvar(e.currentTarget as HTMLButtonElement) }))));
         desenhar();
         return { corpo, botoes: [] };
       },

@@ -71,9 +71,33 @@
     tabelaNome: "tw:flex tw:items-center tw:gap-2 tw:min-w-0 tw:overflow-hidden tw:whitespace-nowrap tw:text-ellipsis",
   };
 
-  function mesAbrevDe(mesIso: string | null | undefined) {
-    const d = F.parseData((mesIso || "") + "-01") || new Date();
-    return F.mesAbrev(d.getMonth());
+  /**
+   * Mês do orçamento na página (null = o mês atual). As setas ao lado de "gasto em" vão para o mês anterior e, só
+   * enquanto o mês visto é anterior ao atual, para o seguinte: não há orçamento de mês que ainda não chegou.
+   */
+  let mesOrcamento: string | null = null;
+  const mesDeHoje = () => F.iso(new Date()).slice(0, 7);
+  function somarMesIso(mes: string, n: number) {
+    const [a, m] = mes.split("-").map(Number), d = new Date(a, m - 1 + n, 1);
+    return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0");
+  }
+  function irParaMes(ctx: ContextoApp, mes: string) {
+    mesOrcamento = mes >= mesDeHoje() ? null : mes;
+    ctx.detail.close();                                     // o painel aberto era do mês anterior
+    ctx.loadData("categorias", A.getCategorias, mesOrcamento ? { mes: mesOrcamento } : null, { force: true }).catch(() => null);
+  }
+  function rotuloGastoMes(mesIso: string, ctx: ContextoApp): HTMLElement {
+    const d = F.parseData(mesIso + "-01") || new Date();
+    const doAno = d.getFullYear() === new Date().getFullYear();
+    const nome = F.mesNome(d.getMonth()) + (doAno ? "" : " " + d.getFullYear());
+    const seta = (dir: -1 | 1) => h("button", { type: "button", class: ZoZo.pecasFn.botaoIcone("", true) + " tw:size-6!",
+      "aria-label": dir < 0 ? "Mês anterior" : "Próximo mês", "data-fk": dir < 0 ? "orcamento-mes-anterior" : "orcamento-mes-seguinte",
+      onClick: () => irParaMes(ctx, somarMesIso(mesIso, dir)) }, ZoZo.icons.icon(dir < 0 ? "chevron-left" : "chevron-right", { size: 14 }));
+    return h("span", { class: "tw:inline-flex tw:items-center tw:gap-1" },
+      seta(-1),
+      h("span", { "aria-live": "polite" }, "gasto em " + (doAno ? F.mesAbrev(d.getMonth()) : F.mesAbrev(d.getMonth()) + " " + d.getFullYear()),
+        h("span", { class: "tw:sr-only" }, " (" + nome + ")")),
+      mesIso < mesDeHoje() ? seta(1) : null);
   }
   /** Nome do mês por extenso (painéis: "Gasto em Outubro") */
   function mesNomeDe(mesIso: string | null | undefined) {
@@ -480,7 +504,7 @@
   ZoZo.pages.categorias = {
     titulo: "Categorias",
     topbar: (ctx) => [botaoNovaCategoria(ctx)],
-    carregar: (ctx, force) => ctx.loadData("categorias", A.getCategorias, null, { force }),
+    carregar: (ctx, force) => ctx.loadData("categorias", A.getCategorias, mesOrcamento ? { mes: mesOrcamento } : null, { force }),
     deps: (s) => [s.data.categorias, s.errors.categorias, s.ui.gruposFechados, s.selectedItem],
     render(state, ctx) {
       const espera = C.estadoCarregamento(state, ["categorias"], () => this.carregar(ctx, true), {
@@ -508,7 +532,7 @@
       return C.pagina("page--categorias",
         C.cardResumoDonut({
           ariaLabel: "Distribuição dos gastos por categoria",
-          esquerda: { valor: d.resumo ? d.resumo.gasto : 0, label: "gasto em " + mesAbrevDe(d.mes) },
+          esquerda: { valor: d.resumo ? d.resumo.gasto : 0, label: rotuloGastoMes(d.mes || mesDeHoje(), ctx) },
           direita: { valor: d.resumo ? d.resumo.reservado : 0, label: "orçamento total" },
           segmentos: regulares.map((c) => ({ label: c.nome, cor: c.cor || undefined, valor: c.gasto })),
           onClick: () => abrirTodas(ctx),

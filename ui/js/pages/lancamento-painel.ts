@@ -101,6 +101,10 @@
       : Object.assign({}, original);
     d.sentido = d.sentido || "saida";
     let pendenteRec: RecorrenciaPendente = null;      // recorrência escolhida antes de criar o lançamento
+    let pendenteDiv: ParteDivisao[] | null = null;    // divisão escolhida antes de criar (gravada junto com a transação)
+    /** a divisão escolhida ainda fecha com o valor e a data da transação nova? */
+    const divisaoFecha = () => !!pendenteDiv && pendenteDiv.reduce((s, p) => s + Math.round(p.valor * 100), 0) === Math.round((d.valor || 0) * 100)
+      && pendenteDiv.every((p) => p.data === d.data);
     const semEntrada = Object.assign({}, opts, { recemCriada: false });
     const reabrir = () => abrir(novo ? null : { id: gravada.id }, ctx, semEntrada);
     const voltarParaCa = () => { abrir(novo ? null : { id: gravada.id }, ctx, semEntrada); };
@@ -414,11 +418,18 @@
             h("div", { class: ZoZo.pecas.lpPilula }, chipCat, cat ? seta(cat.nome, () => ZoZo.categoriasShared.abrirDetalhe(cat, ctx, { voltar: voltarParaCa })) : null)) : null,
           comPerfis ? h("div", { class: [ZoZo.pecas.lpProp, ZoZo.pecas.ctxPilulasPainel] }, h("span", { class: ZoZo.pecas.lpPropRotulo }, "Perfil"),
             h("div", { class: ZoZo.pecas.lpPilula }, campoPerfil(), perfil ? seta(perfil.nome, () => ZoZo.perfilShared.abrirDetalhe(perfil, ctx, { voltar: voltarParaCa })) : null)) : null,
-          temCategoria(d) && d.tipo !== "fatura" ? h("div", { class: [ZoZo.pecas.lpProp, ZoZo.pecas.ctxPilulasPainel] }, h("span", { class: ZoZo.pecas.lpPropRotulo }, "Recorrência"),
+          // recorrência: só despesa e débito (estorno repetido viraria gasto; o serviço recusa: RECURRENCE_TYPE)
+          temCategoria(d) && d.tipo !== "fatura" && d.tipo !== "estorno" ? h("div", { class: [ZoZo.pecas.lpProp, ZoZo.pecas.ctxPilulasPainel] }, h("span", { class: ZoZo.pecas.lpPropRotulo }, "Recorrência"),
             h("div", { class: ZoZo.pecas.lpPilula }, chipRec, recAtual ? seta(recAtual.descricao || "recorrência", () => abrirRecorrencia(recAtual.id || d.serieId)) : null)) : null,
           // Divisão entre perfis: rachada → resumo; senão o "+" (igual ao da recorrência; também em recorrentes já criadas)
           podeDividir ? h("div", { class: [ZoZo.pecas.lpProp, ZoZo.pecas.ctxPilulasPainel] }, h("span", { class: ZoZo.pecas.lpPropRotulo }, "Divisão"),
-            d.divisao
+            novo && pendenteDiv
+              ? h("span", { class: "tw:inline-flex tw:items-center tw:gap-1 tw:min-w-0" },
+                h("button", { type: "button", class: ZoZo.pecas.lpRec, onClick: abrirDivisao, title: "Dividido em " + pendenteDiv.length + " partes" },
+                  icon("dividir", { size: 12 }), h("span", { class: "tw:min-w-0 tw:overflow-hidden tw:text-ellipsis" },
+                    (divisaoFecha() ? "" : "Conferir: ") + "dividido em " + pendenteDiv.length + " partes")),
+                h("button", { type: "button", class: ZoZo.pecasFn.botaoIcone("", true), "aria-label": "Remover divisão", onClick: () => { pendenteDiv = null; desenhar(); } }, icon("fechar", { size: 12 })))
+            : d.divisao
               // texto longo encolhe com "…" em telas estreitas (antes passava da borda do painel); inteiro no title
               ? h("button", { type: "button", class: ZoZo.pecas.lpRec, onClick: abrirDivisao, title: F.moeda(d.divisao.total) + " dividido em " + d.divisao.partes + " partes" },
                 icon("dividir", { size: 12 }), h("span", { class: "tw:min-w-0 tw:overflow-hidden tw:text-ellipsis" }, F.moeda(d.divisao.total) + " dividido em " + d.divisao.partes + " partes"))
@@ -439,11 +450,19 @@
       if (temCategoria(d) && !d.categoriaId) { statusEl.textContent = "Escolha uma categoria."; statusEl.className = ZoZo.pecas.lpSituacaoErro; return; }
       if (comPerfis && !d.perfilId) { statusEl.textContent = "Escolha um perfil."; statusEl.className = ZoZo.pecas.lpSituacaoErro; return; }
       if (d.tipo === "debito" && !contas.some((c) => c.id === d.contaId && c.tipo !== "cartao")) { statusEl.textContent = ZoZo.messages.FRIENDLY.DEBIT_ACCOUNT; statusEl.className = ZoZo.pecas.lpSituacaoErro; return; }
+      const divisao = comPerfis && d.tipo !== "fatura" && pendenteDiv ? pendenteDiv : null;
+      if (divisao && !divisaoFecha()) {
+        statusEl.textContent = "O valor ou a data mudou depois da divisão. Abra a divisão de novo para conferir as partes.";
+        statusEl.className = ZoZo.pecas.lpSituacaoErro; return;
+      }
       btn.disabled = true;
-      ctx.bridge.request(A.createLancamento, { lancamento: payload() }).then((r: { lancamento: LancamentoTela }) => {
-        const id = r.lancamento.id;
-        if (pendenteRec && pendenteRec.vincular) return ctx.bridge.request(A.vincularRecorrencia, { id, serieId: pendenteRec.vincular.id }).then(() => id);
-        if (pendenteRec && pendenteRec.nova) return ctx.bridge.request(A.tornarRecorrente, Object.assign({ id }, pendenteRec.nova)).then(() => id);
+      const rec = pendenteRec;
+      // transação, recorrência e divisão numa gravação só: ou entra tudo, ou nada
+      ZoZo.servico.lote((exec) => {
+        const id = exec(A.createLancamento, { lancamento: payload() }).lancamento.id;
+        if (rec && rec.vincular) exec(A.vincularRecorrencia, { id, serieId: rec.vincular.id });
+        if (rec && rec.nova) exec(A.tornarRecorrente, Object.assign({ id }, rec.nova));
+        if (divisao) exec(A.dividirLancamento, { id, partes: divisao.map((p) => Object.assign({}, p, { data: d.data })) });
         return id;
       }).then((id: Id) => {
         ctx.toast("Transação criada.");
@@ -454,16 +473,31 @@
     const excluir = () => {
       const origemParcelada = gravada.recorrencia === "parcelada" && (!gravada.serieId || gravada.serieId === gravada.id);
       ZoZo.feedback.confirmarExclusao("Excluir transação?", "Tem certeza de que deseja excluir esta transação?" +
-        (origemParcelada ? " As parcelas futuras desta compra também serão excluídas; as já pagas continuam." : ""))
+        (origemParcelada ? " As parcelas futuras desta compra também serão excluídas. As parcelas já pagas continuam." : ""))
         .then((ok) => ok && ctx.bridge.request(A.deleteLancamento, { id: gravada.id }).then(() => {
           ctx.detail.close({ silencioso: true }); ctx.toast("Transação excluída."); return ctx.recarregarTudo();
         }).catch((e: ErroPonte) => ctx.toast(e.friendly, { tone: "error" })));
     };
 
-    const abrirDivisao = () => ZoZo.dividir.abrir(gravada, ctx, (id) => { abrir({ id }, ctx, opts); });
+    // a transação como está gravada AGORA (depois das edições deste painel, que só mudam o rascunho d): a divisão
+    // usa o valor, a data, a categoria e o perfil atuais, nunca os de quando o painel abriu
+    const abrirDivisao = () => {
+      if (novo) {
+        if (!(d.valor > 0)) { statusEl.textContent = "Informe o valor antes de dividir."; statusEl.className = ZoZo.pecas.lpSituacaoErro; return; }
+        const rascunho = Object.assign({ id: "nova", nomeConta: "", ultimos4Digitos: "", categoria: null, perfil: null }, d, { descricao: d.descricao || "Nova transação" }) as LancamentoTela;
+        ZoZo.dividir.abrir(rascunho, ctx, undefined, { partes: divisaoFecha() ? pendenteDiv : null,
+          aoConfirmar: (partes) => { pendenteDiv = partes; statusEl.textContent = ""; desenhar(); } });
+        return;
+      }
+      fila.then(() => ctx.loadData("lancamentos", A.getLancamentos)).catch(() => null).then(() => {
+        const dl = store.get().data.lancamentos;
+        const fresca = ((dl && dl.lancamentos) || []).find((x) => x.id === gravada.id) || (Object.assign({}, gravada, d) as LancamentoTela);
+        ZoZo.dividir.abrir(fresca, ctx, (id) => { abrir({ id }, ctx, opts); });
+      });
+    };
     // Dividir: qualquer transação já criada — inclusive recorrente (origem: uma série por parte;
     // ocorrência já lançada: divide só aquele mês, as partes continuam na série)
-    const podeDividir = comPerfis && !novo && d.tipo !== "fatura";             // pagamento de fatura não se divide
+    const podeDividir = comPerfis && d.tipo !== "fatura";                      // pagamento de fatura não se divide
 
     ctx.detail.open({
       tituloNode: tituloBtn,
