@@ -165,3 +165,29 @@ test("troca no lugar: se a linha focada saiu da página, o foco vai para a nova"
   mudar({ sel: "l2" });
   assert.equal(nova.focado, 1);
 });
+
+test("seleção pedida numa navegação antiga não abre o painel na visita seguinte (D03)", async () => {
+  // auditoria de UI/UX 03/12: Contas com a seleção A ainda carregando, Dashboard, volta a Contas sem seleção
+  const pendentes = [];
+  const { p } = pagina(), { p: contas } = pagina(), escolhidos = [];
+  contas.carregar = () => new Promise((ok) => pendentes.push(ok));
+  contas.selecionar = (id) => escolhidos.push(id);
+  const { roteador } = montar(p, { contas });
+  roteador.navigate("contas", { select: "A" });
+  roteador.navigate("p");
+  roteador.navigate("contas");
+  pendentes.forEach((ok) => ok());
+  await new Promise((ok) => setTimeout(ok, 0));
+  assert.deepEqual(escolhidos, []);
+  // duas seleções seguidas: vale só a última
+  roteador.navigate("contas", { select: "B" });
+  roteador.navigate("contas", { select: "C" });
+  pendentes.splice(0).forEach((ok) => ok());
+  await new Promise((ok) => setTimeout(ok, 0));
+  assert.deepEqual(escolhidos, ["C"]);
+  // e a seleção da navegação atual continua funcionando
+  roteador.navigate("contas", { select: "D" });
+  pendentes.splice(0).forEach((ok) => ok());
+  await new Promise((ok) => setTimeout(ok, 0));
+  assert.deepEqual(escolhidos, ["C", "D"]);
+});

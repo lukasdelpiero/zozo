@@ -13,6 +13,7 @@ import "./estilos.css";
 import "../js/core/dom.ts";
 import "../js/core/simbolos.ts";               // "R$" e "%" menores, no alto do número (em toda a tela)
 import "../js/core/icons.ts";
+import "../js/core/planilha.ts";              // CSV e XLSX da fatura, sem biblioteca
 import "../js/core/captura.ts";               // elemento da tela em PNG (fatura, páginas de Design)
 import "../js/core/format.ts";
 import "../js/core/busca.ts";

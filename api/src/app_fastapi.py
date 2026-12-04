@@ -124,6 +124,7 @@ class NovaSenha(Documento):
     kdf: Kdf | None = None
     codigo: Codigo | None = None                  # conta com 2FA: código atual
     historico: Annotated[list[VersaoCifrada], Field(max_length=10)] = []   # recifrado com a chave nova
+    descartadas: Annotated[list[Versao], Field(max_length=10)] = []       # cópias que não abriam (saem de propósito)
 
 
 class NovoKdf(Documento):
@@ -157,6 +158,7 @@ class Protecao(Modelo):
     versaoAnterior: Versao | None = None
     conteudo: Conteudo | None = None
     historico: Annotated[list[VersaoCifrada], Field(max_length=10)] = []
+    descartadas: Annotated[list[Versao], Field(max_length=10)] = []
 
 
 class ExcluirConta(Modelo):
@@ -187,6 +189,7 @@ class ConcluirRecuperacao(Documento):
     prova: Prova
     kdf: Literal["argon2id-1"]
     historico: Annotated[list[VersaoCifrada], Field(max_length=10)] = []
+    descartadas: Annotated[list[Versao], Field(max_length=10)] = []
 
 
 class ZoChamada(Modelo):

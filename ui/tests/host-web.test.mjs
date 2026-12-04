@@ -1037,3 +1037,19 @@ test("prévia: falha simulada no servidor vira o erro de sempre", async () => {
   await assert.rejects(h.chamar("login", { email: "a@exemplo.test", senha: novaSenha() }), codigo("STORAGE_UNAVAILABLE"));
   assert.equal(srv.pedidos.length, 0);
 });
+
+test("troca de senha nomeia a cópia do histórico que não abria (o servidor só a apaga assim) e avisa quantas", async () => {
+  // auditoria de segurança 03/12 (F02): antes, a cópia ilegível sumia calada
+  const srv = servidorFalso(), email = "descartada@exemplo.test", senha = novaSenha();
+  const h = await cadastrar(srv, email, senha);
+  await h.chamar("loadUserData");
+  for (let i = 1; i <= 4; i++) await h.chamar("saveUserData", { documento: { texto: "v" + i } });
+  const c = srv.contas.get(email);
+  const estragada = c.historico.find((x) => x.versao === 2);
+  const b = Buffer.from(estragada.conteudo, "base64"); b[b.length - 1] ^= 1; estragada.conteudo = b.toString("base64");
+  const r = await h.chamar("changePassword", { senhaAtual: senha, novaSenha: novaSenha() });
+  assert.equal(r.descartadas, 1);
+  const corpo = JSON.parse(srv.pedidos.filter((x) => x.metodo === "PUT" && x.caminho === "/api/conta/senha").at(-1).corpo);
+  assert.deepEqual(corpo.descartadas, [2]);
+  assert.deepEqual(corpo.historico.map((x) => x.versao).sort(), [1, 3]);
+});

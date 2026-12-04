@@ -287,6 +287,9 @@ class Base(unittest.TestCase):
     def gravar(self, va, c=None, p=None):
         return self.api("PUT", "/api/documento", {"versaoAnterior": va, "conteudo": c or conteudo()}, prova=p or self.prova)
 
+    def versoes_historico(self):
+        return [r[0] for r in self.con.execute("SELECT versao FROM historico WHERE email = ? ORDER BY versao", (EMAIL,))]
+
     def ligar_protecao(self, cli=None, pv=None, **extra):
         """Liga a proteção avançada como o navegador: troca a chave (sal e prova novos, documento recifrado). ((status, corpo), prova nova)"""
         linha = self.con.execute("SELECT versao FROM documentos WHERE email = ?", (EMAIL,)).fetchone()
@@ -1535,7 +1538,9 @@ class TesteRecuperacao(Base):
         etapa = {"token": token, "passe": passe, "sal": corpo_sal, "versao": 1, "conteudo": conteudo()}
         self.assertEqual(self.rec("PUT", "/api/recuperacao/historico", etapa)[0], 200)
         dois = {"versao": 2, "conteudo": conteudo()}
-        (st, b), corpo = self.concluir(token, historico=[dois], sal=corpo_sal, passe=passe)
+        # a 3 só sai se o navegador a nomear (auditoria 03/12, F02): sem isso, nada muda
+        self.assertEqual(self.concluir(token, historico=[dois], sal=corpo_sal, passe=passe)[0], (409, {"erro": "DATA_CHANGED"}))
+        (st, b), corpo = self.concluir(token, historico=[dois], sal=corpo_sal, passe=passe, descartadas=[3])
         self.assertEqual((st, b), (200, {"ok": True}))
         self.assertEqual(self.entrar(Cliente(self.banco, ip="198.51.100.121"))[0], 401)         # a senha antiga não entra
         self.assertEqual(self.entrar(Cliente(self.banco, ip="198.51.100.122"), pv=corpo["prova"])[0], 200)
@@ -1606,7 +1611,7 @@ class TesteRecuperacao(Base):
     def test_protecao_avancada_recomeca_vazia(self):
         self.historico()
         self.guardar_custodia()
-        r, self.prova = self.ligar_protecao()
+        r, self.prova = self.ligar_protecao(descartadas=self.versoes_historico())
         self.assertEqual(r, (200, {"avancada": True, "versao": 5}))             # a troca de chave grava o documento recifrado
         self.assertEqual(self.api("GET", "/api/custodia", prova=self.prova)[1], {"avancada": True, "ativa": False})
         self.assertEqual(self.api("POST", "/api/custodia/chave", prova=self.prova)[1], {"avancada": True})
@@ -2055,6 +2060,41 @@ class TesteZo(Base):
         self.falar([{"papel": "usuario", "texto": "oi"}])                                       # outro modelo: padrão dele
         self.assertNotIn("reasoning_effort", self.serv.pedidos_ia[-1])
 
+    def test_consentimento_retirado_entre_tentativas_nao_reenvia_a_conversa(self):
+        # DEZ-10 (auditoria do Zo, 03/12): a primeira ida falhou e, nesse meio tempo, o consentimento foi retirado em
+        # outra aba; a segunda tentativa (mesmo modelo ou reserva) não sai
+        self.consentir()
+        original = self.serv.ia
+
+        async def retira_e_falha(modelo, corpo, limite):
+            self.con.execute("UPDATE contas SET zo_consentimento = '' WHERE email = ?", (EMAIL,))
+            self.con.commit()
+            return await original(modelo, corpo, limite)
+        self.serv.ia = retira_e_falha
+        self.serv.ia_fila = [503]
+        self.assertEqual(self.falar([{"papel": "usuario", "texto": "oi"}]), (403, {"erro": "CONSENT_REQUIRED"}))
+        self.assertEqual(len(self.serv.pedidos_ia), 1)
+        self.assertIn("zo_consentimento_mudou", " ".join(self.zo.logs))
+
+    def test_mascara_mantem_o_json_valido_e_o_pedido_legitimo(self):
+        # DEZ-06 (auditoria do Zo, 03/12): a máscara no texto cru comia aspas e chaves do JSON e a palavra depois de "senha"
+        for igual in ["como mudo a senha do app?", "a senha e o 2FA ficam em Segurança", "esqueci a senha"]:
+            self.assertEqual(zo.mascarar(igual), igual)
+        self.assertEqual(zo.mascarar("senha Abc123 e mais"), "senha [oculto] e mais")
+        self.assertEqual(zo.mascarar("senha: abc"), "senha: [oculto]")
+        bruto = json.dumps({"notas": "senha: abc", "doc": "123.456.789-09", "lista": [1, "tel (11) 3456-7890"], "n": 2})
+        saida = json.loads(zo.mascarar_json(bruto))
+        self.assertEqual(saida, {"notas": "senha: [oculto]", "doc": "[CPF oculto]", "lista": [1, "tel [telefone oculto]"], "n": 2})
+        self.assertEqual(zo.mascarar_json("não é json, senha: x"), "não é json, senha: [oculto]")
+        # na conversa: argumentos e resultado de ferramenta saem como JSON válido, já mascarados
+        conversa = [{"papel": "usuario", "texto": "lança"},
+                    {"papel": "assistente", "texto": "", "chamadas": [{"id": "c1", "nome": "criar_transacao",
+                                                                     "argumentos": json.dumps({"notas": "senha: \"x\"}"})}]},
+                    {"papel": "ferramenta", "id": "c1", "resultado": json.dumps({"erro": "x", "mensagem": "senha: y}"})}]
+        msgs = zo.ler_mensagens(conversa)
+        self.assertEqual(json.loads(msgs[1]["tool_calls"][0]["function"]["arguments"]), {"notas": "senha: [oculto]"})
+        self.assertEqual(json.loads(msgs[2]["content"]), {"erro": "x", "mensagem": "senha: [oculto]"})
+
     def test_modelo_sobrecarregado_tenta_de_novo_e_usa_a_reserva(self):
         # falhou (sobrecarga, chamada de ferramenta malformada): o Zo tenta de novo ou passa para o modelo reserva
         self.consentir()
@@ -2434,8 +2474,16 @@ class TesteKdf(Base):
         self.assertEqual(st, 201)
         self.assertEqual(cli("GET", "/api/conta/parametros?email=" + OUTRO)[1]["kdf"], "argon2id-1")
         self.assertEqual(self.api("GET", "/api/conta/parametros?email=" + EMAIL)[1]["kdf"], "pbkdf2")       # conta antiga
-        # e-mail sem conta: parâmetros iguais aos de uma conta nova (não revela quem tem conta)
-        self.assertEqual(self.api("GET", "/api/conta/parametros?email=ninguem@exemplo.com")[1]["kdf"], "argon2id-1")
+        # e-mail sem conta: uma parte fixa responde como conta antiga (pbkdf2), o resto como nova; sempre igual por
+        # e-mail. Assim "pbkdf2" não confirma que a conta existe (auditoria 03/12, F04)
+        cli2 = Cliente(self.banco, ip="198.51.100.96")
+        respostas = {e: cli2("GET", "/api/conta/parametros?email=" + e)[1] for e in (f"ninguem{i}@exemplo.com" for i in range(24))}
+        self.assertEqual({r["kdf"] for r in respostas.values()}, {"argon2id-1", "pbkdf2"})
+        legado = self.api("GET", "/api/conta/parametros?email=" + EMAIL)[1]
+        for e, r in respostas.items():
+            self.assertEqual(cli2("GET", "/api/conta/parametros?email=" + e.upper())[1], r)          # estável
+            self.assertEqual(set(r), set(legado))                                                     # mesmo formato
+            self.assertEqual(r["iteracoes"], legado["iteracoes"])
         for ruim in ("md5", "", 1, "ARGON2ID-1"):
             st, r = self.cadastrar(Cliente(self.banco, ip="198.51.100.95"), "x" + str(len(str(ruim))) + "@exemplo.com", prova(), kdf=ruim)
             self.assertEqual((st, r["erro"]), (400, "INVALID_REQUEST"), repr(ruim))
@@ -2579,7 +2627,7 @@ class TesteMigracaoKdf(Base):
         self.etapa(sal, 1)
         nova = prova()
         st, _ = self.api("PUT", "/api/conta/senha", {"sal": b64(os.urandom(16)), "iteracoes": 600000, "prova": nova, "kdf": "argon2id-1",
-                                                     "conteudo": conteudo(), "versaoAnterior": 4}, prova=self.prova)
+                                                     "conteudo": conteudo(), "versaoAnterior": 4, "descartadas": self.versoes_historico()}, prova=self.prova)
         self.assertEqual(st, 200)
         self.assertEqual(self.etapas(), [])
         self.assertEqual(self.etapa(sal, 1, prova_=nova)[0], 409)               # conta já em Argon2id
@@ -2627,7 +2675,8 @@ class TesteTrocaDeChave(Base):
         self.assertEqual(self.api("PUT", "/api/custodia", {"nonce": r["nonce"], "chave": chave}, prova=self.prova)[0], 200)
         sal_antes, verif_antes, _ = self.conta()
         recifradas = [{"versao": v, "conteudo": conteudo()} for v in (2, 3)]               # a versão 1 "não abria": fica de fora
-        (st, b), nova = self.ligar_protecao(historico=recifradas)
+        self.assertEqual(self.ligar_protecao(historico=recifradas)[0], (409, {"erro": "DATA_CHANGED"}))   # a 1 sem nome: recusado
+        (st, b), nova = self.ligar_protecao(historico=recifradas, descartadas=[1])
         self.assertEqual((st, b), (200, {"avancada": True, "versao": 5}))
         sal, verif, avancada = self.conta()
         self.assertNotEqual(sal, sal_antes)
@@ -2662,11 +2711,21 @@ class TesteTrocaDeChave(Base):
         self.assertEqual(self.api("PUT", "/api/conta/senha", dict(corpo, historico=[{"versao": 7, "conteudo": conteudo()}]), prova=self.prova)[0], 400)
         self.assertEqual(self.api("PUT", "/api/conta/senha", corpo, prova=self.prova), (200, {"versao": 5}))
         self.assertEqual(self.historico_(), {x["versao"]: x["conteudo"] for x in recifradas})
-        # cliente antigo (sem o histórico recifrado): as cópias antigas somem, como antes; nada fica com a chave anterior
+        # cliente antigo (sem o histórico recifrado) ou histórico incompleto: recusado, nada muda (auditoria 03/12, F02)
         corpo2 = dict(corpo, sal=b64(os.urandom(16)), prova=prova(), versaoAnterior=5)
         del corpo2["historico"]
-        self.assertEqual(self.api("PUT", "/api/conta/senha", corpo2, prova=nova)[0], 200)
-        self.assertEqual(self.historico_(), {})
+        self.assertEqual(self.api("PUT", "/api/conta/senha", corpo2, prova=nova), (409, {"erro": "DATA_CHANGED"}))
+        self.assertEqual(self.api("PUT", "/api/conta/senha", dict(corpo2, historico=recifradas[:2]), prova=nova)[0], 409)
+        self.assertEqual(self.historico_(), {x["versao"]: x["conteudo"] for x in recifradas})
+        self.assertEqual(self.api("GET", "/api/documento", prova=nova)[1]["versao"], 5)       # documento e senha também ficaram
+        # descartadas inválidas: versão que não existe, repetida ou que também veio recifrada
+        for ruim in ([9], [3, 3], [1]):
+            with self.subTest(descartadas=ruim):
+                self.assertEqual(self.api("PUT", "/api/conta/senha", dict(corpo2, historico=recifradas[:2] if ruim != [1] else recifradas,
+                                                                          descartadas=ruim), prova=nova)[0], 400)
+        # a cópia que não abria sai só quando o navegador a nomeia
+        self.assertEqual(self.api("PUT", "/api/conta/senha", dict(corpo2, historico=recifradas[:2], descartadas=[3]), prova=nova)[0], 200)
+        self.assertEqual(set(self.historico_()), {1, 2})
 
 
 class TestePedidoInvalido(Base):

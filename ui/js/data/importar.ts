@@ -34,6 +34,8 @@
    * "1,2,3", "1,234") é recusado: a linha fica de fora e aparece como ignorada, em vez de virar outro número.
    */
   function valor(bruto: string): number | null {
+    // espaço entre dígitos ("12 34") não é separador: juntar mudaria a ordem de grandeza
+    if (/\d\s+\d/.test(bruto)) return null;
     let t = bruto.trim().replace(/\s/g, "").replace(/^R\$|^\$|R\$$/i, "").replace(/R\$/i, "");
     let neg = false;
     if (/^\(.*\)$/.test(t)) { neg = true; t = t.slice(1, -1); }
@@ -48,6 +50,17 @@
     if (!Number.isFinite(n) || Math.abs(n) > 1e12) return null;
     return Math.round((neg ? -n : n) * 100) / 100;
   }
+  /**
+   * Valor do OFX: o formato manda ponto decimal e nenhum separador de milhar ("-1234.56"). Alguns bancos mandam
+   * vírgula; ela vale como decimal. Agrupamento ("1.234") ou fração de centavo ("1.234" lido como 1,234) é recusado.
+   */
+  function valorOfx(bruto: string): number | null {
+    const x = /^([+-]?)(\d+)(?:[.,](\d{1,2})0*)?$/.exec(bruto.trim());
+    if (!x) return null;
+    const n = Number(x[2] + "." + (x[3] || "0"));
+    if (!Number.isFinite(n) || n > 1e12) return null;
+    return Math.round((x[1] === "-" ? -n : n) * 100) / 100;
+  }
   const limpar = (t: string) => t.replace(/\s+/g, " ").trim().slice(0, 50);
 
   /* ---------------- OFX ---------------- */
@@ -57,7 +70,7 @@
     const blocos = texto.split(/<STMTTRN>/i).slice(1);
     blocos.slice(0, MAX_LINHAS).forEach((b) => {
       const bloco = b.split(/<\/STMTTRN>/i)[0];
-      const d = data(campo(bloco, "DTPOSTED")), v = valor(campo(bloco, "TRNAMT"));
+      const d = data(campo(bloco, "DTPOSTED")), v = valorOfx(campo(bloco, "TRNAMT"));
       const descricao = limpar(campo(bloco, "MEMO") || campo(bloco, "NAME"));
       if (!d || v === null || !v || !descricao) { avisos.push("linha"); return; }
       // FITID: o identificador do banco para esta transação (reimportar o mesmo extrato não duplica)

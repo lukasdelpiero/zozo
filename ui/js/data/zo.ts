@@ -84,7 +84,9 @@
   const marcaLanc = (l: LancamentoTela) => marca([l.data, l.descricao, l.valor, l.tipo, l.contaId || null, l.categoriaId || null, l.perfilId || null,
     l.notas || "", l.recorrencia || null, l.parcelaAtual || null, l.parcelaTotal || null, l.sentido || null]);
   const marcaConta = (c: ContaTela) => marca([c.nome, c.ultimos4Digitos || "", c.fechamento || null, c.vencimento || null]);
-  const marcaCat = (c: CategoriaTela) => marca([c.nome, c.icone, c.cor, c.grupo || null, c.reservadoFixo, c.status]);
+  // orçamentos de cada mês entram: o cartão grava num mês (ou apaga todos, no fixo) e não pode passar por cima de outra edição (DEZ-03)
+  const marcaCat = (c: CategoriaTela) => marca([c.nome, c.icone, c.cor, c.grupo || null, c.reservadoFixo, c.status,
+    Object.entries(c.orcamentos || {}).sort((x, y) => x[0].localeCompare(y[0]))]);
   const erroDe = (e: unknown) => {
     const x = e as Partial<ErroPonte> | null;
     return json({ erro: (x && x.code) || "OPERATION_FAILED", mensagem: (x && x.friendly) || ZoZo.messages.FRIENDLY.OPERATION_FAILED });
@@ -107,6 +109,8 @@
     const categorias = (mes?: string) => req(A.getCategorias, mes ? { mes } : undefined).then((r) => r.categorias || []);
     const perfis = () => (opcoes.perfis() ? req(A.getPerfis).then((r) => (r.perfis || []).filter((p) => !p.arquivado)) : Promise.resolve([] as PerfilTela[]));
     const lancamentos = () => req(A.getLancamentos).then((r) => r.lancamentos || []);
+    /** Marca do que uma exclusão alcança (o item e o que muda junto); a exclusão confere de novo no serviço (DEZ-02) */
+    const impacto = (tipo: "conta" | "categoria" | "perfil", id: Id) => req(A.getImpactoExclusao, { tipo, id }).then((r) => r.marca);
     const nomeConta = (c: ContaTela | undefined) => (c ? c.nome + (c.ultimos4Digitos ? " " + c.ultimos4Digitos : "") : "Sem conta");
 
     /* ---------------- leitura ---------------- */
@@ -184,22 +188,38 @@
     };
 
     /* ---------------- gravação: resumo com os dados reais + confirmar() ---------------- */
-    type Escrita = (a: Args) => Promise<ResultadoFerramentaZo>;
+    /** Grava o que o cartão mostrou: tudo num lote só (tudo ou nada) */
+    type Gravar = <T>(passo: (x: Parameters<Parameters<ZoZoServico["lote"]>[0]>[0]) => T) => Promise<T>;
+    type Escrita = (a: Args, g: Gravar) => Promise<ResultadoFerramentaZo>;
+    const ENCERRADA = "ZO_CONVERSA_ENCERRADA";
+    const CANCELADA = json({ cancelado: true, motivo: "a conversa mudou antes da confirmação" });
+    /**
+     * Toda gravação do cartão passa aqui. Já na vez dela na fila do serviço (nada mudou ainda), confere que a conversa
+     * continua valendo e que a moeda escolhida é a mesma de quando o cartão foi montado: o cartão mostrou os valores e
+     * as contas de UMA moeda, e trocar de moeda no meio do caminho gravaria noutra (DEZ-01, DEZ-04).
+     */
+    const gravacao = (moedaDoCartao: string): Gravar => (passo) => lote((x) => {
+      if (!vigente()) throw new ZoZo.messages.BridgeError(ENCERRADA, ZoZo.messages.FRIENDLY.STALE_PROPOSAL);
+      if ((x(A.getConfig).moeda || "BRL") !== moedaDoCartao) throw vencida();
+      return passo(x);
+    });
     // Lixeira temporal: cópia antes e depois de cada gravação (no serviço, só nesta aba); a janela recebe o marco para "Desfazer"
     // A confirmação vale UMA vez: chamar de novo devolve o mesmo resultado, sem gravar outra vez (nada de lançamento em dobro).
     // Conversa que já não vale (nova conversa, sair, consentimento retirado) não grava.
     const escrita = (titulo: string, linhas: Array<[string, string]>, executar: () => Promise<unknown>, desfazivel = true): ResultadoFerramentaZo => {
       let feito: Promise<string> | null = null;
       const uma = async (): Promise<string> => {
-        if (!vigente()) return json({ cancelado: true, motivo: "a conversa mudou antes da confirmação" });
+        if (!vigente()) return CANCELADA;
         const marco = desfazivel ? await req(A.abrirMarco).then((m) => m.marco, () => null) : null;
+        // abrir o marco espera a fila do serviço: a conversa pode ter acabado nesse meio tempo
+        if (!vigente()) { if (marco) req(A.descartarMarcos, { marco }).catch(() => null); return CANCELADA; }
         try {
           const r = await executar();
           if (marco) await req(A.fecharMarco, { marco }).then(() => { if (opcoes.aoGravar) opcoes.aoGravar(titulo, marco); }, () => null);
           return json(Object.assign({ ok: true }, r && typeof r === "object" ? r : {}));
         } catch (e) {
           if (marco) req(A.descartarMarcos, { marco }).catch(() => null);
-          return erroDe(e);
+          return (e as Partial<ErroPonte> | null)?.code === ENCERRADA ? CANCELADA : erroDe(e);
         }
       };
       return { tipo: "escrita", titulo, linhas, confirmar: () => (feito = feito || uma()) };
@@ -239,7 +259,7 @@
     }
 
     const ESCRITA: Record<string, Escrita> = {
-      criar_transacao: async (a) => {
+      criar_transacao: async (a, g) => {
         const { l, precisa, linhas, ruins } = await transacao(a, null);
         const parcelas = int(a.parcelas, 2, 999), freq = typeof a.recorrencia === "string" && FREQ.includes(a.recorrencia) ? a.recorrencia : undefined;
         if (veio(a.parcelas) && !parcelas) ruins.push("parcelas");
@@ -252,14 +272,14 @@
         if (parcelas) linhas.splice(2, 1, ["Valor", F.moeda(l.valor) + " em " + parcelas + "x"]);
         if (freq) linhas.push(["Repete", (ZoZo.servico.FREQUENCIAS[freq] || { rotulo: freq }).rotulo]);
         // criar e repetir (ou parcelar) numa gravação só: se uma parte falha, nada fica gravado
-        return escrita("Criar transação", linhas, () => lote((x) => {
+        return escrita("Criar transação", linhas, () => g((x) => {
           const { lancamento } = x(A.createLancamento, { lancamento: l });
           if (parcelas) x(A.tornarRecorrente, { id: lancamento.id, recorrencia: "parcelada", parcelaAtual: 1, parcelaTotal: parcelas, valorTotal: l.valor });
           else if (freq) x(A.tornarRecorrente, { id: lancamento.id, recorrencia: freq });
           return { id: lancamento.id };
         }));
       },
-      editar_transacao: async (a) => {
+      editar_transacao: async (a, g) => {
         const atual = (await lancamentos()).find((x) => x.id === a.id);
         if (!atual) return { tipo: "leitura", resultado: json({ erro: "transacao_nao_encontrada" }) };
         if (atual.tipo === "fatura" && a.tipo !== undefined) return { tipo: "leitura", resultado: json({ erro: "PAYMENT_TYPE_LOCKED", mensagem: ZoZo.messages.FRIENDLY.PAYMENT_TYPE_LOCKED }) };
@@ -272,7 +292,7 @@
         if (freq) linhas.push(["Repete", (ZoZo.servico.FREQUENCIAS[freq] || { rotulo: freq }).rotulo]);
         // o cartão mostra a transação como estava: se ela mudou até a confirmação (outra tela, outra aba), nada é gravado
         const base = marcaLanc(atual);
-        return escrita("Editar transação", linhas, () => lote((x) => {
+        return escrita("Editar transação", linhas, () => g((x) => {
           const agora = x(A.getLancamentos).lancamentos.find((y) => y.id === atual.id);
           if (!agora || marcaLanc(agora) !== base) throw vencida();
           x(A.updateLancamento, { id: atual.id, lancamento: l });
@@ -280,41 +300,41 @@
           return { id: atual.id };
         }));
       },
-      excluir_transacao: async (a) => {
+      excluir_transacao: async (a, g) => {
         const atual = (await lancamentos()).find((x) => x.id === a.id);
         if (!atual) return { tipo: "leitura", resultado: json({ erro: "transacao_nao_encontrada" }) };
         const base = marcaLanc(atual);
         return escrita("Excluir transação", [["Nome", atual.descricao], ["Valor", F.moeda(atual.valor)], ["Data", dataBr(atual.data)], ["Conta", atual.nomeConta || "Sem conta"]],
-          () => lote((x) => {
+          () => g((x) => {
             const agora = x(A.getLancamentos).lancamentos.find((y) => y.id === atual.id);
             if (!agora || marcaLanc(agora) !== base) throw vencida();
             return x(A.deleteLancamento, { id: atual.id });
           }));
       },
-      excluir_conta: async (a) => {
+      excluir_conta: async (a, g) => {
         const c = (await contas()).find((x) => x.id === a.id);
         if (!c) return { tipo: "leitura", resultado: json({ erro: "conta_nao_encontrada" }) };
-        const n = (await lancamentos()).filter((l) => l.contaId === c.id).length;
+        const n = (await lancamentos()).filter((l) => l.contaId === c.id).length, esperado = await impacto("conta", c.id);
         return escrita("Excluir conta", [["Nome", c.nome + (c.ultimos4Digitos ? " " + c.ultimos4Digitos : "")], ["Tipo", TIPOS_CONTA[c.tipo] || c.tipo],
-          ["Transações", n ? n + " continuam, sem conta" : "nenhuma"]], () => req(A.deleteConta, { id: c.id }));
+          ["Transações", n ? n + " continuam, sem conta" : "nenhuma"]], () => g((x) => x(A.deleteConta, { id: c.id, esperado })));
       },
-      excluir_categoria: async (a) => {
+      excluir_categoria: async (a, g) => {
         const k = (await categorias()).find((x) => x.id === a.id);
         if (!k) return { tipo: "leitura", resultado: json({ erro: "categoria_nao_encontrada" }) };
-        const n = (await lancamentos()).filter((l) => l.categoriaId === k.id).length;
+        const n = (await lancamentos()).filter((l) => l.categoriaId === k.id).length, esperado = await impacto("categoria", k.id);
         return escrita("Excluir categoria", [["Nome", (k.icone ? k.icone + " " : "") + k.nome],
           ["Transações", n ? n + " vão para a categoria Outros" : "nenhuma"], ["Orçamentos", "O histórico de orçamentos dela é apagado"]],
-          () => req(A.deleteCategoria, { id: k.id }));
+          () => g((x) => x(A.deleteCategoria, { id: k.id, esperado })));
       },
-      excluir_perfil: async (a) => {
+      excluir_perfil: async (a, g) => {
         if (!opcoes.perfis()) return { tipo: "leitura", resultado: json({ erro: "FEATURE_UNAVAILABLE", mensagem: ZoZo.messages.FRIENDLY.FEATURE_UNAVAILABLE }) };
         const p = (await req(A.getPerfis)).perfis.find((x) => x.id === a.id);
         if (!p) return { tipo: "leitura", resultado: json({ erro: "perfil_nao_encontrado" }) };
-        const n = (await lancamentos()).filter((l) => l.perfilId === p.id).length;
+        const n = (await lancamentos()).filter((l) => l.perfilId === p.id).length, esperado = await impacto("perfil", p.id);
         return escrita("Excluir perfil", [["Nome", p.nome], ["Transações", n ? n + " ficam sem perfil" : "nenhuma"], ["Faturas", "As faturas deste perfil são apagadas"]],
-          () => req(A.deletePerfil, { id: p.id }));
+          () => g((x) => x(A.deletePerfil, { id: p.id, esperado })));
       },
-      criar_conta: async (a) => {
+      criar_conta: async (a, g) => {
         const nome = txt(a.nome), tipo = typeof a.tipo === "string" && Object.hasOwn(TIPOS_CONTA, a.tipo) ? a.tipo : undefined;
         if (!nome || !tipo) return faltam([!nome ? "nome" : "", !tipo ? "tipo" : ""].filter(Boolean));
         const fech = int(a.fechamento, 1, 31), venc = int(a.vencimento, 1, 31), dig = txt(a.ultimos4, 4);
@@ -324,10 +344,10 @@
         const linhas: Array<[string, string]> = [["Nome", nome], ["Tipo", TIPOS_CONTA[tipo]], ["Saldo", F.moeda(num(a.saldo) || 0, { comSinal: true })]];
         if (dig) linhas.push(["4 últimos dígitos", dig]);
         if (fech && venc) linhas.push(["Fechamento e vencimento", "dia " + fech + " e dia " + venc]);
-        return escrita("Criar conta", linhas, () => req(A.createConta, { conta: { nome, tipo, saldo: r2(num(a.saldo) || 0), ultimos4Digitos: dig || "",
-          fechamento: tipo === "cartao" ? fech : undefined, vencimento: tipo === "cartao" ? venc : undefined } }).then((r) => ({ id: r.conta.id })));
+        return escrita("Criar conta", linhas, () => g((x) => x(A.createConta, { conta: { nome, tipo, saldo: r2(num(a.saldo) || 0), ultimos4Digitos: dig || "",
+          fechamento: tipo === "cartao" ? fech : undefined, vencimento: tipo === "cartao" ? venc : undefined } }).conta.id).then((id) => ({ id })));
       },
-      editar_conta: async (a) => {
+      editar_conta: async (a, g) => {
         const c = (await contas()).find((x) => x.id === a.id);
         if (!c) return { tipo: "leitura", resultado: json({ erro: "conta_nao_encontrada" }) };
         const nome = txt(a.nome), dig = a.ultimos4 === "" ? "" : txt(a.ultimos4, 4), fech = int(a.fechamento, 1, 31), venc = int(a.vencimento, 1, 31);
@@ -339,7 +359,7 @@
         if (fech && venc) linhas.push(["Fechamento e vencimento", "dia " + fech + " e dia " + venc + ", todos os meses"]);
         if (linhas.length === 1) return faltam(["nome", "ultimos4", "fechamento"]);
         const base = marcaConta(c);
-        return escrita("Editar conta", linhas, () => lote((x) => {
+        return escrita("Editar conta", linhas, () => g((x) => {
           const agora = x(A.getContas).contas.find((y) => y.id === c.id);
           if (!agora || marcaConta(agora) !== base) throw vencida();
           if (nome) x(A.updateConta, { id: c.id, nome });
@@ -348,16 +368,15 @@
           return { id: c.id };
         }));
       },
-      criar_categoria: async (a) => {
+      criar_categoria: async (a, g) => {
         const nome = txt(a.nome, 50);
         if (!nome) return faltam(["nome"]);
         const icone = txt(a.icone, 8), c = cor(a.cor), orc = num(a.orcamento);
         const linhas: Array<[string, string]> = [["Nome", (icone ? icone + " " : "") + nome]];
         if (orc && orc > 0) linhas.push(["Orçamento por mês", F.moeda(orc)]);
-        return escrita("Criar categoria", linhas, () => req(A.createCategoria, { categoria: { nome, icone, cor: c, reservado: orc && orc > 0 ? r2(orc) : 0 } })
-          .then((r) => ({ id: r.categoria.id })));
+        return escrita("Criar categoria", linhas, () => g((x) => ({ id: x(A.createCategoria, { categoria: { nome, icone, cor: c, reservado: orc && orc > 0 ? r2(orc) : 0 } }).categoria.id })));
       },
-      editar_categoria: async (a) => {
+      editar_categoria: async (a, g) => {
         const c = (await categorias()).find((x) => x.id === a.id);
         if (!c) return { tipo: "leitura", resultado: json({ erro: "categoria_nao_encontrada" }) };
         const nome = txt(a.nome, 50), icone = txt(a.icone, 8), nova = cor(a.cor), orc = num(a.orcamento);
@@ -369,7 +388,7 @@
         if (orc !== undefined && orc >= 0) linhas.push(["Orçamento", F.moeda(orc) + (mensal ? " só em " + mes.slice(5, 7) + "/" + mes.slice(0, 4) : " todos os meses")]);
         if (linhas.length === 1) return faltam(["nome", "icone", "cor", "orcamento"]);
         const base = marcaCat(c);
-        return escrita("Editar categoria", linhas, () => lote((x) => {
+        return escrita("Editar categoria", linhas, () => g((x) => {
           const agora = x(A.getCategorias).categorias.find((y) => y.id === c.id);
           if (!agora || marcaCat(agora) !== base) throw vencida();
           if (nome || icone || nova) x(A.updateCategoria, { id: c.id, categoria: { nome: nome || c.nome, icone: icone || c.icone, cor: nova || c.cor,
@@ -378,7 +397,7 @@
           return { id: c.id };
         }));
       },
-      salvar_ajustes_fatura: async (a) => {
+      salvar_ajustes_fatura: async (a, g) => {
         if (!fatura()) return indisponivel();
         const p = (await perfis()).find((x) => x.id === a.perfil_id);
         if (!p) return faltam(["perfil_id"]);
@@ -392,12 +411,12 @@
         const base = marca(atual.ajustes);
         return escrita("Ajustes da fatura", [["Perfil", p.nome], ["Fatura de", m.texto.slice(5, 7) + "/" + m.texto.slice(0, 4)],
           ["Contribuições", lista(final.contribuicoes)], ["Descontos", lista(final.descontos)], ["Arredondamentos", lista(final.arredondamentos)]],
-        () => lote((x) => {
+        () => g((x) => {
           if (marca(x(A.getBoletoData, { perfilId: p.id, mes: m.mes, ano: m.ano }).ajustes) !== base) throw vencida();
           return x(A.salvarFatura, Object.assign({ perfilId: p.id, mes: m.mes, ano: m.ano }, final));
         }));
       },
-      registrar_pagamento_recebido: async (a) => {
+      registrar_pagamento_recebido: async (a, g) => {
         if (!fatura()) return indisponivel();
         const [ps, cs] = await Promise.all([perfis(), contas()]);
         const p = ps.find((x) => x.id === a.perfil_id), c = cs.find((x) => x.id === a.conta_id), valor = num(a.valor);
@@ -406,9 +425,9 @@
         const m = doMes(a.mes), dia = data(a.data) || hoje();
         return escrita("Pagamento recebido", [["Perfil", p.nome], ["Fatura de", m.texto.slice(5, 7) + "/" + m.texto.slice(0, 4)], ["Valor", F.moeda(valor)],
           ["Entrou em", nomeConta(c)], ["Data", dataBr(dia)]],
-        () => req(A.receberFatura, { perfilId: p.id, mes: m.mes, ano: m.ano, contaId: c.id, valor: r2(valor), data: dia }).then((r) => ({ id: r.lancamento.id })));
+        () => g((x) => ({ id: x(A.receberFatura, { perfilId: p.id, mes: m.mes, ano: m.ano, contaId: c.id, valor: r2(valor), data: dia }).lancamento.id })));
       },
-      configurar: async (a) => {
+      configurar: async (a, g) => {
         const multi = typeof a.multicambio === "boolean" ? a.multicambio : undefined, orc = typeof a.orcamento === "boolean" ? a.orcamento : undefined;
         if (multi === undefined && orc === undefined) return faltam(["multicambio", "orcamento"]);
         const linhas: Array<[string, string]> = [];
@@ -417,13 +436,13 @@
         const pedido: Record<string, boolean> = {};
         if (multi !== undefined) pedido.multicambio = multi;
         if (orc !== undefined) pedido.orcamentoAtivo = orc;
-        return escrita("Configurações", linhas, () => req(A.updateConfig, pedido).then(() => ({})));
+        return escrita("Configurações", linhas, () => g((x) => { x(A.updateConfig, pedido); return {}; }));
       },
-      remover_pix: async () => {
+      remover_pix: async (_a, g) => {
         if (!(await req(A.getConfig)).pix) return { tipo: "leitura", resultado: json({ erro: "pix_nao_cadastrado" }) };
-        return escrita("Remover chave Pix", [["Chave Pix", "A chave cadastrada sai das faturas"]], () => req(A.updateConfig, { pix: null }).then(() => ({})));
+        return escrita("Remover chave Pix", [["Chave Pix", "A chave cadastrada sai das faturas"]], () => g((x) => { x(A.updateConfig, { pix: null }); return {}; }));
       },
-      transferir_entre_moedas: async (a) => {
+      transferir_entre_moedas: async (a, g) => {
         if (!cambio()) return indisponivel();
         const destino = typeof a.destino === "string" && ["BRL", "EUR", "USD"].includes(a.destino) ? a.destino : undefined;
         const ids = Array.isArray(a.ids) ? a.ids.filter((x): x is string => typeof x === "string").slice(0, 200) : [];
@@ -434,9 +453,9 @@
         const nomes = achadas.slice(0, 5).map((l) => l.descricao).join(", ") + (achadas.length > 5 ? " e mais " + (achadas.length - 5) : "");
         return escrita("Levar para outra moeda", [["Transações", nomes], ["Para", { BRL: "Real", EUR: "Euro", USD: "Dólar" }[destino] || destino],
           ["Atenção", "Parcelas, recorrências e divisões vão inteiras. O valor fica igual, sem conversão."]],
-        () => req(A.transferirMoeda, { ids: achadas.map((l) => l.id), destino }));
+        () => g((x) => x(A.transferirMoeda, { ids: achadas.map((l) => l.id), destino })));
       },
-      categorizar_em_lote: async (a) => {
+      categorizar_em_lote: async (a, g) => {
         // sem categoria e de um tipo que usa categoria (despesa, estorno, débito, recorrente); nunca pagamento de fatura
         const de = data(a.de), ate = data(a.ate);
         const sem = (await lancamentos()).filter((l) => !l.categoriaId && COM_CATEGORIA.includes(l.tipo) && (!de || l.data >= de) && (!ate || l.data <= ate)).slice(0, 500);
@@ -458,7 +477,7 @@
         if (semSugestao) linhas.push(["Sem sugestão", semSugestao + " ficam como estão"]);
         const n = sem.length - semSugestao;
         // todos os grupos numa gravação só; o que ganhou categoria depois do cartão não é trocado (fica de fora)
-        return escrita("Categorizar " + n + (n === 1 ? " transação" : " transações"), linhas, () => lote((x) => {
+        return escrita("Categorizar " + n + (n === 1 ? " transação" : " transações"), linhas, () => g((x) => {
           const aindaSem = new Set(x(A.getLancamentos).lancamentos.filter((l) => !l.categoriaId).map((l) => l.id));
           let feitas = 0;
           for (const [categoriaId, g] of grupos) {
@@ -479,13 +498,13 @@
         if (!tela) return semTela();
         return escrita("Sair da conta", [["Neste aparelho", "A sessão termina e a senha será pedida de novo"]], () => { tela.sair(); return Promise.resolve({}); }, false);
       },
-      criar_perfil: async (a) => {
+      criar_perfil: async (a, g) => {
         if (!opcoes.perfis()) return { tipo: "leitura", resultado: json({ erro: "FEATURE_UNAVAILABLE", mensagem: ZoZo.messages.FRIENDLY.FEATURE_UNAVAILABLE }) };
         const nome = txt(a.nome, 50);
         if (!nome) return faltam(["nome"]);
-        return escrita("Criar perfil", [["Nome", nome]], () => req(A.createPerfil, { perfil: { nome, cor: cor(a.cor) } }).then((r) => ({ id: r.perfil.id })));
+        return escrita("Criar perfil", [["Nome", nome]], () => g((x) => ({ id: x(A.createPerfil, { perfil: { nome, cor: cor(a.cor) } }).perfil.id })));
       },
-      editar_perfil: async (a) => {
+      editar_perfil: async (a, g) => {
         if (!opcoes.perfis()) return { tipo: "leitura", resultado: json({ erro: "FEATURE_UNAVAILABLE", mensagem: ZoZo.messages.FRIENDLY.FEATURE_UNAVAILABLE }) };
         const p = (await perfis()).find((x) => x.id === a.id);
         if (!p) return { tipo: "leitura", resultado: json({ erro: "perfil_nao_encontrado" }) };
@@ -495,7 +514,7 @@
         if (nome) linhas.push(["Novo nome", nome]);
         if (nova) linhas.push(["Cor", nova]);
         const base = marca([p.nome, p.cor || null]);
-        return escrita("Editar perfil", linhas, () => lote((x) => {
+        return escrita("Editar perfil", linhas, () => g((x) => {
           const agora = x(A.getPerfis).perfis.find((y) => y.id === p.id);
           if (!agora || marca([agora.nome, agora.cor || null]) !== base) throw vencida();
           if (nome) x(A.updatePerfil, { id: p.id, nome });
@@ -574,7 +593,11 @@
         }
         if (Object.hasOwn(LEITURA, nome)) return { tipo: "leitura", resultado: json(await LEITURA[nome](a)) };
         if (Object.hasOwn(TELA, nome)) return opcoes.tela ? { tipo: "leitura", resultado: json(await TELA[nome](a)) } : semTela();
-        if (Object.hasOwn(ESCRITA, nome)) return PROTEGIDAS.has(nome) ? protegida(await ESCRITA[nome](a)) : await ESCRITA[nome](a);
+        if (Object.hasOwn(ESCRITA, nome)) {
+          // a moeda de agora, ANTES de montar o cartão: se mudar até a gravação, nada é gravado
+          const g = gravacao(await moeda());
+          return PROTEGIDAS.has(nome) ? protegida(await ESCRITA[nome](a, g)) : await ESCRITA[nome](a, g);
+        }
         return { tipo: "leitura", resultado: json({ erro: "ferramenta_desconhecida" }) };
       } catch (e) { return { tipo: "leitura", resultado: erroDe(e) }; }
     }

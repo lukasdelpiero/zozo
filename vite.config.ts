@@ -57,7 +57,11 @@ function zozo(portfolio: boolean): Plugin {
     // _headers: segurança em tudo; pacotes com hash = cache de 1 ano; a página sempre revalida
     generateBundle() {
       if (comando !== "build") return;
-      const seguranca = ["/*", ...Object.entries(cabecalhosSeguranca()).map(([k, v]) => `  ${k}: ${v}`)];
+      const cabecalhos = cabecalhosSeguranca();
+      // portfólio: os dois vídeos do YouTube (domínio sem cookies) entram como iframe; o app continua sem
+      if (portfolio) cabecalhos["Content-Security-Policy"] = cabecalhos["Content-Security-Policy"]
+        .replace("frame-src https://challenges.cloudflare.com", "frame-src https://challenges.cloudflare.com https://www.youtube-nocookie.com");
+      const seguranca = ["/*", ...Object.entries(cabecalhos).map(([k, v]) => `  ${k}: ${v}`)];
       if (portfolio) {
         const linhas = [...seguranca,
           `/${PASTA_PORTFOLIO}/*`, "  Cache-Control: public, max-age=31536000, immutable",

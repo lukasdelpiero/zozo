@@ -355,9 +355,11 @@ const classes = (function (ZoZo: ZoZoGlobal) {
     phExtra: "tw:text-right tw:text-[13px] tw:text-zz-secondary",
 
     /* ---------- Edição no lugar (components/inline.ts) e ícone escolhível ----------
-       Edição "invisível": sem borda, fundo ou destaque, nem com foco — só o cursor de texto indica */
+       Edição discreta: sem borda nem fundo; com o foco, a borda (já reservada, transparente) ganha a cor de foco,
+       sem mexer no layout (WCAG 2.4.7; auditoria de UI de 03/12, D01) */
     noLugar: "inline-input tw:base:min-w-0 tw:base:w-full tw:base:py-0.5 tw:base:px-1.5 tw:base:-ml-[7px] tw:base:border tw:base:border-transparent tw:base:rounded-lg "
-      + "tw:base:bg-transparent tw:base:[font:inherit] tw:base:text-inherit tw:base:text-ellipsis tw:base:outline-none tw:base:focus:[box-shadow:none]",
+      + "tw:base:bg-transparent tw:base:[font:inherit] tw:base:text-inherit tw:base:text-ellipsis tw:base:outline-none tw:base:focus:[box-shadow:none] "
+      + "tw:focus-visible:border-[color:var(--color-focus)]",
     noLugarValor: "tw:base:text-right tw:base:ml-0 tw:base:-mr-[7px]",
     // nome do usuário nas Configurações: 220 px alinhado à direita; até 700 px ocupa a linha toda
     cfgNoLugar: "tw:w-[220px] tw:text-right tw:ml-0 tw:-mr-[7px] tw:text-[13px] tw:font-[550] tw:ate700:w-full tw:ate700:text-left tw:ate700:m-0",

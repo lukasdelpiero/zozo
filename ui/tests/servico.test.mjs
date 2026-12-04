@@ -458,3 +458,38 @@ test("empréstimo: editar a conta sem os dados do contrato não apaga o contrato
   await t.req(t.A.updateConta, { id: conta.id, conta: { nome: "Carro novo", tipo: "corrente", saldo: 0 } });
   assert.equal((await t.req(t.A.getContas)).contas.find((c) => c.id === conta.id).emprestimo, null);
 });
+
+test("faturas a pagar: só as fechadas com valor em aberto; pagar uma escolhida abate da mais antiga e anota o mês", async () => {
+  const t = carregar({ recursos: { perfis: false, boleto: false, pix: false, cambio: false } });
+  const fech = diaHoje();
+  const noFechamento = (n) => { const m = mesMais(n), [a, mm] = m.split("-").map(Number); return m + "-" + String(Math.min(fech, new Date(a, mm, 0).getDate())).padStart(2, "0"); };
+  const { conta: banco } = await t.req(t.A.createConta, { conta: { nome: "Itaú", tipo: "corrente", saldo: 400 } });
+  const { conta: cartao } = await t.req(t.A.createConta, { conta: { nome: "Bradesco", tipo: "cartao", saldo: 0, fechamento: fech, vencimento: 10 } });
+  await t.req(t.A.createLancamento, { lancamento: { data: noFechamento(-2), descricao: "Viagem", valor: 300, tipo: "regular", contaId: cartao.id } });
+  await t.req(t.A.createLancamento, { lancamento: { data: noFechamento(-1), descricao: "Mercado", valor: 200, tipo: "regular", contaId: cartao.id } });
+  await t.req(t.A.createLancamento, { lancamento: { data: hoje(), descricao: "Farmácia", valor: 120, tipo: "regular", contaId: cartao.id } });
+  const f = await t.req(t.A.getFaturasAPagar, { id: cartao.id });
+  assert.equal(f.total, 620);
+  assert.equal(f.aberta, 120);                                               // o ciclo aberto não entra na lista
+  assert.equal(f.fechadas, 500);
+  assert.deepEqual(f.faturas.map((x) => [x.mes, x.aPagar]), [[mesMais(-2), 300], [mesMais(-1), 200]]);
+  // a dívida inteira (620) passa do saldo da conta (400), mas a fatura fechada mais antiga (300) não
+  await assert.rejects(t.req(t.A.pagarFatura, { cartaoId: cartao.id, contaId: banco.id, valor: 620 }), (e) => e.code === "INSUFFICIENT_FUNDS");
+  await assert.rejects(t.req(t.A.pagarFatura, { cartaoId: cartao.id, contaId: banco.id, valor: 10, fatura: "2000-01" }), (e) => e.code === "INVOICE_NOT_FOUND");
+  await assert.rejects(t.req(t.A.pagarFatura, { cartaoId: cartao.id, contaId: banco.id, valor: 10, fatura: mesMais(0) }), (e) => e.code === "INVOICE_NOT_FOUND");   // aberta não
+  assert.equal((await t.req(t.A.getLancamentos)).lancamentos.filter((l) => l.tipo === "fatura").length, 0);   // as recusas não gravaram nada
+  const r = await t.req(t.A.pagarFatura, { cartaoId: cartao.id, contaId: banco.id, valor: 300, fatura: mesMais(-2) });
+  assert.match(r.pagamento.notas, /^Pagamento da fatura de \S+ de \d{4} do cartão de crédito Bradesco\.$/);
+  const depois = await t.req(t.A.getFaturasAPagar, { id: cartao.id });
+  assert.deepEqual(depois.faturas.map((x) => [x.mes, x.aPagar]), [[mesMais(-1), 200]]);
+  assert.equal(await saldo(t, banco.id), 100);
+  await assert.rejects(t.req(t.A.getFaturasAPagar, { id: banco.id }), (e) => e.code === "LOAD_FAILED");     // só cartão
+});
+
+test("faturas a pagar: dívida informada à mão ao criar o cartão aparece como saldo anterior", async () => {
+  const t = carregar({ recursos: { perfis: false, boleto: false, pix: false, cambio: false } });
+  const { conta: cartao } = await t.req(t.A.createConta, { conta: { nome: "Visa", tipo: "cartao", saldo: 50 } });
+  const f = await t.req(t.A.getFaturasAPagar, { id: cartao.id });
+  assert.deepEqual(f.faturas.map((x) => [x.mes, x.aPagar]), [[null, 50]]);
+  assert.equal(f.aberta, 0);
+});

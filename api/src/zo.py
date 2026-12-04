@@ -263,9 +263,14 @@ def _texto(v: object, limite: int, vazio: bool = False) -> str:
 # (1.234,56) e os 4 últimos dígitos ficam como estão.
 # Sinais invisíveis (espaço de largura zero, hífen suave…) saem antes: um CPF com um deles no meio passava.
 _INVISIVEIS = re.compile("[\u00ad\u180e\u200b-\u200f\u2060-\u2064\ufeff]")
+_SEGREDO = r"\S+"                         # o valor (no texto já fora do JSON: aspas e chaves fazem parte dele)
 _MASCARAS = [
-    # senha e código colados no chat (o Zo nunca deveria recebê-los): some o valor, fica a palavra
-    (re.compile(r"(?i)\b(senha|password|passwd|pin)(\s*(?:é|e|:|=|-)?\s*)\S+"), r"\1\2[oculto]"),
+    # senha e código colados no chat (o Zo nunca deveria recebê-los): some o valor, fica a palavra. Com separador
+    # ("senha: x", "senha é x", "senha = x") o valor some sempre; sem separador, só se parecer senha (tem dígito ou
+    # símbolo), para "como mudo a senha do app" ficar inteiro. O valor nunca come aspas, vírgula nem chaves (JSON).
+    (re.compile(r"(?i)\b(senha|password|passwd|pin)(\s*(?:é|:|=)\s*|\s+-\s+)" + _SEGREDO), r"\1\2[oculto]"),
+    (re.compile(r"(?i)\b(senha|password|passwd|pin)(\s+(?:[eé]\s+)?)(?=" + _SEGREDO[:-1] + r"*?[\d!@#$%&*?])" + _SEGREDO),
+     r"\1\2[oculto]"),
     (re.compile(r"(?i)\b(c[oó]digo|code|2fa|otp|token)(\D{0,24}?)(?<!\d)\d{6,8}(?!\d)"), r"\1\2[código oculto]"),
     (re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+"), "[e-mail oculto]"),
     # CNPJ e CPF também com espaços no lugar de ponto, barra e hífen ("123 456 789 01")
@@ -291,6 +296,29 @@ def mascarar(texto: str) -> str:
     for padrao, troca in _MASCARAS:
         texto = padrao.sub(troca, texto)
     return texto
+
+
+def _mascarar_valores(v: object) -> object:
+    if isinstance(v, str):
+        return mascarar(v)
+    if isinstance(v, list):
+        return [_mascarar_valores(x) for x in v]
+    if isinstance(v, dict):
+        return {k: _mascarar_valores(x) for k, x in v.items()}
+    return v
+
+
+def mascarar_json(texto: str) -> str:
+    """
+    Argumentos e resultados de ferramenta são JSON: a máscara entra em cada texto depois do parse, e o JSON continua
+    válido (no texto cru, a máscara podia comer aspas e chaves). O que não é JSON leva a máscara normal.
+    """
+    try:
+        dados = json.loads(texto)
+    except ValueError:
+        return mascarar(texto)
+    mascarados = _mascarar_valores(dados)
+    return texto if mascarados == dados else json.dumps(mascarados, ensure_ascii=False, separators=(",", ":"))
 
 
 def ler_mensagens(bruto: object) -> list[dict[str, Any]]:
@@ -335,7 +363,7 @@ def ler_mensagens(bruto: object) -> list[dict[str, Any]]:
                         raise Invalido()
                     pendentes.add(cid)
                     total += len(args)
-                    lista.append({"id": cid, "type": "function", "function": {"name": c["nome"], "arguments": mascarar(args) or "{}"}})
+                    lista.append({"id": cid, "type": "function", "function": {"name": c["nome"], "arguments": mascarar_json(args) if args.strip() else "{}"}})
                 msg["tool_calls"] = lista
             saida.append(msg)
         elif papel == "ferramenta":
@@ -344,7 +372,7 @@ def ler_mensagens(bruto: object) -> list[dict[str, Any]]:
             resultado = _texto(m.get("resultado"), LIMITE_RESULTADO, vazio=True)
             pendentes.discard(str(m["id"]))
             total += len(resultado)
-            saida.append({"role": "tool", "tool_call_id": m["id"], "content": mascarar(resultado)})
+            saida.append({"role": "tool", "tool_call_id": m["id"], "content": mascarar_json(resultado) if resultado.strip() else ""})
         else:
             raise Invalido()
         if total > LIMITE_TOTAL:

@@ -641,3 +641,40 @@ test("frequência só da tabela: nomes herdados de Object viram mensal", async (
     assert.equal((await t.req(t.A.getLancamentos)).lancamentos[0].recorrencia, "mensal", recorrencia);
   }
 });
+
+test("dividir ao criar: transação e divisão gravadas juntas; divisão que não fecha não deixa a transação criada", async () => {
+  const t = carregar();
+  const { conta } = await t.req(t.A.createConta, { conta: { nome: "Itaú", tipo: "corrente", saldo: 1000 } });
+  const { perfil: ana } = await t.req(t.A.createPerfil, { perfil: { nome: "Ana" } });
+  const { perfil: bia } = await t.req(t.A.createPerfil, { perfil: { nome: "Bia" } });
+  const { categoria } = await t.req(t.A.createCategoria, { categoria: { nome: "Mercado", icone: "🛒" } });
+  const nova = { data: hoje(), descricao: "Mercado", valor: 100, tipo: "regular", contaId: conta.id, categoriaId: categoria.id, perfilId: ana.id };
+  const partes = (a, b) => [{ descricao: "Mercado", data: hoje(), categoriaId: categoria.id, perfilId: ana.id, valor: a },
+    { descricao: "Mercado", data: hoje(), categoriaId: categoria.id, perfilId: bia.id, valor: b }];
+  const criarDividida = (p) => t.Z.servico.lote((exec) => {
+    const id = exec(t.A.createLancamento, { lancamento: nova }).lancamento.id;
+    exec(t.A.dividirLancamento, { id, partes: p });
+    return id;
+  });
+  await assert.rejects(criarDividida(partes(60, 30)), codigo("SPLIT_INVALID"));   // soma 90 ≠ 100
+  assert.equal((await t.req(t.A.getLancamentos)).lancamentos.length, 0);           // nada ficou gravado
+  await criarDividida(partes(60, 40));
+  const ls = (await t.req(t.A.getLancamentos)).lancamentos;
+  assert.deepEqual(ls.map((l) => [l.perfil.nome, l.valor]).sort(), [["Ana", 60], ["Bia", 40]]);
+  assert.ok(ls.every((l) => l.divisao && l.divisao.total === 100 && l.divisao.partes === 2));
+});
+
+test("dividir depois de editar o valor: a divisão vale pelo valor gravado agora (o antigo é recusado)", async () => {
+  const t = carregar();
+  const { perfil: ana } = await t.req(t.A.createPerfil, { perfil: { nome: "Ana" } });
+  const { perfil: bia } = await t.req(t.A.createPerfil, { perfil: { nome: "Bia" } });
+  const { categoria } = await t.req(t.A.createCategoria, { categoria: { nome: "Lazer", icone: "🎬" } });
+  const base = { data: hoje(), descricao: "Cinema", tipo: "regular", categoriaId: categoria.id, perfilId: ana.id };
+  const { lancamento } = await t.req(t.A.createLancamento, { lancamento: Object.assign({ valor: 50 }, base) });
+  await t.req(t.A.updateLancamento, { id: lancamento.id, lancamento: Object.assign({ valor: 80 }, base) });
+  const partes = (a, b) => ({ id: lancamento.id, partes: [{ descricao: "Cinema", data: hoje(), categoriaId: categoria.id, perfilId: ana.id, valor: a },
+    { descricao: "Cinema", data: hoje(), categoriaId: categoria.id, perfilId: bia.id, valor: b }] });
+  await assert.rejects(t.req(t.A.dividirLancamento, partes(25, 25)), codigo("SPLIT_INVALID"));   // o valor de antes da edição
+  await t.req(t.A.dividirLancamento, partes(40, 40));
+  assert.deepEqual((await t.req(t.A.getLancamentos)).lancamentos.map((l) => l.valor), [40, 40]);
+});

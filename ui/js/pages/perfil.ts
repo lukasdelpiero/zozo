@@ -777,6 +777,9 @@
             ctx.toast("Senha alterada.", { tone: "success", importante: true });
             // a cópia nova da chave não foi guardada: a linha "Recuperação pendente" aparece ao redesenhar
             if (r && typeof r === "object" && r.recuperacaoPendente) { ctx.toast("Guarde a cópia de recuperação em Configurações › Segurança.", { tone: "aviso" }); redesenhar(); }
+            // cópias antigas do histórico que já não abriam com a senha anterior: saíram com a troca (nada some calado)
+            if (r && typeof r === "object" && r.descartadas) ctx.toast(r.descartadas === 1 ? "Uma cópia antiga dos seus dados já não abria e foi apagada."
+              : r.descartadas + " cópias antigas dos seus dados já não abriam e foram apagadas.", { tone: "aviso" });
           };
           let resposta: RespostaDe<"changePassword"> | undefined;
           if (u.doisFatores) {

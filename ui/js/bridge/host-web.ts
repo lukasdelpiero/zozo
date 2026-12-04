@@ -36,7 +36,7 @@
   const ITERACOES = 600000;
   const ITERACOES_MAX = 10000000;
   // Argon2id (contas novas e senhas trocadas): 64 MiB, 3 passagens, 1 linha — RFC 9106 (2ª recomendação).
-  // Contas antigas continuam em PBKDF2 até trocarem a senha. Mudar estes números exige um "argon2id-2".
+  // Contas antigas (PBKDF2) viram Argon2id no primeiro login (migrarParaArgon2). Mudar estes números exige um "argon2id-2".
   const KDF_PBKDF2 = "pbkdf2", KDF_ARGON2 = "argon2id-1";
   const ARGON2 = { memorySize: 65536, iterations: 3, parallelism: 1, hashLength: 32 };
   const FORMATO = 2;                       // primeiro byte do documento cifrado
@@ -70,7 +70,7 @@
   let pendente: { email: string; k: Chaves; migracao: MigracaoKdf | null } | null = null;  // senha certa, falta o código do 2FA
   /** "Esqueci minha senha": link aberto; dados já abertos com a cópia da chave (só na memória desta aba) */
   type Recuperacao = { token: string; passe: string; email: string; versao: number; manter: boolean; documento: unknown;
-    historico: Array<{ versao: number; claro: unknown; quando: string | null }> };
+    historico: Array<{ versao: number; claro: unknown; quando: string | null }>; descartadas: number[] };
   let recuperacao: Recuperacao | null = null;
 
   /* ---------------- modo de teste: SÓ no endereço local e na prévia ----------------
@@ -442,19 +442,21 @@
 
   /* ---------------- troca da chave dos dados: senha nova ou proteção avançada ----------------
      Documento e histórico são lidos com a chave atual e recifrados com a nova; o fechamento (PUT /conta/senha ou
-     /conta/protecao) troca tudo numa transação. Cópia do histórico que já não abria fica de fora (o servidor a apaga:
-     estava cifrada com a chave anterior). Histórico grande: uma cópia por pedido antes (/conta/chave/historico). */
-  type LidoParaTroca = { versao: number; documento: unknown; historico: Array<{ versao: number; claro: unknown }> };
+     /conta/protecao) troca tudo numa transação. Cópia do histórico que já não abria vai NOMEADA em "descartadas" (o
+     servidor só a apaga assim: estava cifrada com a chave anterior; sem o nome, recusa a troca e nada se perde).
+     Histórico grande: uma cópia por pedido antes (/conta/chave/historico). */
+  type LidoParaTroca = { versao: number; documento: unknown; historico: Array<{ versao: number; claro: unknown }>; descartadas: number[] };
   async function lerParaTrocarChave(email: string, atual: Chaves): Promise<LidoParaTroca> {
     const doc = await api("GET", "/documento", undefined, atual.prova);     // senha errada → WRONG_PASSWORD
     let documento: unknown = null;
     if (doc) { try { documento = await decifrar(atual.chave, email, doc.versao, doc.conteudo); } catch (e) { throw erro("LOAD_FAILED"); } }
     const h = await api("GET", "/historico", undefined, atual.prova);
-    const historico: LidoParaTroca["historico"] = [];
+    const historico: LidoParaTroca["historico"] = [], descartadas: number[] = [];
     for (const v of (h && Array.isArray(h.versoes) ? h.versoes : [])) {
-      try { historico.push({ versao: v.versao, claro: await decifrar(atual.chave, email, v.versao, v.conteudo) }); } catch (e) { /* já não abria */ }
+      try { historico.push({ versao: v.versao, claro: await decifrar(atual.chave, email, v.versao, v.conteudo) }); }
+      catch (e) { descartadas.push(v.versao); }                // já não abria: vai nomeada (o servidor só a apaga assim)
     }
-    return { versao: doc ? doc.versao : 0, documento, historico };
+    return { versao: doc ? doc.versao : 0, documento, historico, descartadas };
   }
   async function recifrarParaChave(email: string, lido: LidoParaTroca, nova: Chaves, sal: Bytes, provaAtual: string) {
     const conteudo = await cifrar(nova.chave, email, lido.versao + 1, lido.documento);
@@ -469,7 +471,7 @@
       for (const r of historico) await api("PUT", "/conta/chave/historico", { sal: b64(sal), versao: r.versao, conteudo: r.conteudo }, provaAtual);
       historico = [];
     }
-    return { conteudo, historico };
+    return { conteudo, historico, descartadas: lido.descartadas };
   }
 
   /**
@@ -716,7 +718,7 @@
       const sal = aleatorio(16);
       const nova = await derivar(d.novaSenha, sal, ITERACOES, KDF_ARGON2);           // senha nova já em Argon2id
       const va = lido.versao;
-      let corpo: { conteudo: string; historico: Array<{ versao: number; conteudo: string }> };
+      let corpo: { conteudo: string; historico: Array<{ versao: number; conteudo: string }>; descartadas: number[] };
       try { corpo = await recifrarParaChave(s.email, lido, nova, sal, atual.prova); }
       catch (e) { nova.bits.fill(0); throw e; }
       // troca atômica no servidor: novo sal + nova prova + documento e histórico recifrados (e os outros dispositivos saem)
@@ -731,7 +733,8 @@
       }
       nova.bits.fill(0);
       await lembrarVersao(s.email, va + 1);
-      return recuperacaoPendente ? { alterada: true, recuperacaoPendente } : { alterada: true };
+      const descartadas = lido.descartadas.length;           // cópias antigas que não abriam e saíram (a tela avisa)
+      return Object.assign({ alterada: true }, recuperacaoPendente ? { recuperacaoPendente } : {}, descartadas ? { descartadas } : {});
     },
 
     async updateUser(d) {
@@ -800,7 +803,7 @@
       const r = await api("POST", "/recuperacao/abrir", { token, codigo });
       if (!r || typeof r.email !== "string" || typeof r.passe !== "string") throw erro("TOKEN_INVALID");
       const email = r.email, versao = Number.isSafeInteger(r.versao) && r.versao >= 0 ? r.versao : 0;
-      const rec: Recuperacao = { token, passe: r.passe, email, versao, manter: false, documento: null, historico: [] };
+      const rec: Recuperacao = { token, passe: r.passe, email, versao, manter: false, documento: null, historico: [], descartadas: [] };
       let motivo: MotivoRecuperacao | null = null, restaurada: { versao: number; quando: string | null } | null = null, descartadas = 0;
       let chave: CryptoKey | null = null;
       if (!r.custodia) motivo = r.avancada === true ? "avancada" : "sem_copia";
@@ -809,7 +812,7 @@
         // cada versão por si: uma cópia estragada não esconde as outras
         for (const v of (Array.isArray(r.historico) ? r.historico : [])) {
           try { rec.historico.push({ versao: v.versao, claro: await decifrar(chave, email, v.versao, v.conteudo), quando: typeof v.criado_em === "string" ? v.criado_em : null }); }
-          catch (e) { descartadas += 1; }          // cópia que já não abria: fica de fora (a tela conta quantas)
+          catch (e) { descartadas += 1; rec.descartadas.push(v.versao); }   // não abria: fica de fora, nomeada (a tela conta quantas)
         }
         let atual = !r.documento;                   // sem documento e sem histórico: conta sem dados, nada a perder
         if (r.documento) {
@@ -855,7 +858,7 @@
         }
         try {
           await api("PUT", "/recuperacao/concluir", { token: rec.token, passe: rec.passe, modo: rec.manter ? "manter" : "recomecar", sal: b64(sal),
-            kdf: KDF_ARGON2, prova: nova.prova, conteudo, versaoAnterior: rec.versao, historico });
+            kdf: KDF_ARGON2, prova: nova.prova, conteudo, versaoAnterior: rec.versao, historico, descartadas: rec.manter ? rec.descartadas : [] });
         } catch (e) { throw incerto(e) ? erro("RECOVERY_UNCONFIRMED") : e; }   // pode ter concluído: a tela orienta
       } finally { nova.bits.fill(0); }
       recuperacao = null;

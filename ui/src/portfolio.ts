@@ -81,7 +81,7 @@ function iniciar(form: HTMLFormElement): void {
     const nome = campo("nome").value.trim(), email = campo("email").value.trim();
     const titulo = campo("titulo").value.trim(), msg = campo("mensagem").value.trim();
     if ([...nome].length < 2 || [...nome].length > 80 || !/^[\p{L}\p{M}][\p{L}\p{M}' .-]*$/u.test(nome)) ruins.push("nome");
-    if (email.length > 254 || !/^[^\s@,;<>"()]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,63}$/.test(email)) ruins.push("email");
+    if (email.length > 254 || email.indexOf("@") > 64 || !/^[^\s@,;<>"()]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,63}$/.test(email)) ruins.push("email");
     if ([...titulo].length < 3 || [...titulo].length > 120) ruins.push("titulo");
     if ([...msg].length < 10 || [...msg].length > 4000 || (msg.match(/https?:\/\/|www\./gi) || []).length > 3) ruins.push("mensagem");
     return ruins;
@@ -94,6 +94,7 @@ function iniciar(form: HTMLFormElement): void {
     if (ruins.length) { mostrar(MENSAGENS.campos, "erro"); campo(ruins[0]).focus(); return; }
     if (!token) { mostrar("Faça a verificação anti-robô antes de enviar.", "erro"); carregarCaptcha(); return; }
 
+    let primeiro = "";
     botao.disabled = true;
     form.setAttribute("aria-busy", "true");
     mostrar("Enviando…", "");
@@ -112,8 +113,10 @@ function iniciar(form: HTMLFormElement): void {
         marcar([]);
         mostrar("Mensagem enviada. Obrigado! Respondo assim que puder.", "ok");
       } else {
-        if (d.erro === "campos" && d.campos) marcar(d.campos);
+        const recusados = d.erro === "campos" && Array.isArray(d.campos) ? d.campos.filter((n) => Object.hasOwn(ERROS_CAMPO, n)) : [];
+        if (recusados.length) marcar(recusados);
         mostrar(MENSAGENS[d.erro || ""] || MENSAGENS.envio, "erro");
+        primeiro = recusados[0] || "";
       }
     } catch {
       mostrar(MENSAGENS.rede, "erro");
@@ -121,6 +124,8 @@ function iniciar(form: HTMLFormElement): void {
       recomecarCaptcha();                           // cada token do Turnstile vale uma vez só
       botao.disabled = false;
       form.removeAttribute("aria-busy");
+      // o servidor recusou um campo que passou aqui: o foco vai até ele (a mensagem está ligada por aria-describedby)
+      if (primeiro) campo(primeiro).focus();
     }
   });
 }
@@ -132,8 +137,10 @@ function carrossel(g: HTMLElement, ant: HTMLButtonElement, prox: HTMLButtonEleme
     ant.disabled = g.scrollLeft <= 4;
     prox.disabled = g.scrollLeft + g.clientWidth >= g.scrollWidth - 4;
   };
-  ant.addEventListener("click", () => g.scrollBy({ left: -passo(), behavior: "smooth" }));
-  prox.addEventListener("click", () => g.scrollBy({ left: passo(), behavior: "smooth" }));
+  // movimento reduzido: pula direto (o CSS já desliga a rolagem suave; aqui a chamada pedia "smooth" explicitamente)
+  const jeito = (): ScrollBehavior => (matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth");
+  ant.addEventListener("click", () => g.scrollBy({ left: -passo(), behavior: jeito() }));
+  prox.addEventListener("click", () => g.scrollBy({ left: passo(), behavior: jeito() }));
   g.addEventListener("scroll", atualiza, { passive: true });
   window.addEventListener("resize", atualiza);
   atualiza();
@@ -142,6 +149,26 @@ function carrossel(g: HTMLElement, ant: HTMLButtonElement, prox: HTMLButtonEleme
 const galeria = document.getElementById("galeria-prompts");
 const anterior = document.getElementById("anterior"), proximo = document.getElementById("proximo");
 if (galeria && anterior instanceof HTMLButtonElement && proximo instanceof HTMLButtonElement) carrossel(galeria, anterior, proximo);
+
+/** Faixa de tecnologias: botão de pausa por teclado e toque (o mouse em cima também pausa) */
+const pausar = document.querySelector<HTMLButtonElement>("[data-pausar]"), esteira = document.querySelector<HTMLElement>(".esteira");
+if (pausar && esteira) {
+  pausar.hidden = false;
+  pausar.addEventListener("click", () => {
+    const parada = esteira.classList.toggle("parada");
+    pausar.textContent = parada ? "Continuar a faixa" : "Pausar a faixa";
+    pausar.classList.toggle("ativo", parada);
+  });
+}
+
+/** Índice do celular: escolher uma seção (ou Esc) fecha o menu */
+const indice = document.querySelector<HTMLDetailsElement>(".indice");
+if (indice) {
+  indice.addEventListener("click", (e) => { if ((e.target as Element).closest("a")) indice.open = false; });
+  indice.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && indice.open) { indice.open = false; indice.querySelector<HTMLElement>("summary")!.focus(); }
+  });
+}
 
 const form = document.querySelector<HTMLFormElement>("#form-contato");
 if (form) iniciar(form);

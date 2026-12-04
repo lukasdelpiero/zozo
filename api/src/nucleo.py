@@ -680,11 +680,13 @@ async def _parametros(ctx: Contexto) -> Resposta:
     conta = await ctx.banco.primeiro("SELECT sal, iteracoes, kdf FROM contas WHERE email = ?", email)
     if conta:
         return Resposta(200, {"sal": conta["sal"], "iteracoes": conta["iteracoes"], "kdf": conta["kdf"] or KDF_PBKDF2})
-    # e-mail sem conta: parâmetros iguais aos de uma conta nova (Argon2id). Contas Argon2id ficam indistinguíveis
-    # de e-mails sem conta; contas ANTIGAS ainda em PBKDF2 respondem "pbkdf2" e, por isso, revelam que existem
-    # até o próximo login (a 3.12 as converte para Argon2id ali, PUT /api/conta/kdf). Mitigação: limite de consultas por IP.
-    falso = hmac.new(ctx.segredo.encode(), ("sal-simulado|" + email).encode("utf-8"), hashlib.sha256).digest()[:16]
-    return Resposta(200, {"sal": base64.b64encode(falso).decode("ascii"), "iteracoes": ITERACOES_MIN, "kdf": KDF_ARGON2})
+    # e-mail sem conta: sal simulado e estável. Contas Argon2id ficam indistinguíveis de e-mails sem conta. As ANTIGAS,
+    # ainda em PBKDF2 (até o próximo login, PUT /api/conta/kdf), respondem "pbkdf2"; para que isso não confirme que a
+    # conta existe (auditoria 03/12, F04), uma parte fixa dos e-mails sem conta (1 em 4, escolhida pelo HMAC, sempre a
+    # mesma para o mesmo e-mail) também responde "pbkdf2". Sobra só uma pista estatística, mais o limite por IP.
+    falso = hmac.new(ctx.segredo.encode(), ("sal-simulado|" + email).encode("utf-8"), hashlib.sha256).digest()
+    kdf = KDF_PBKDF2 if falso[16] < 64 else KDF_ARGON2
+    return Resposta(200, {"sal": base64.b64encode(falso[:16]).decode("ascii"), "iteracoes": ITERACOES_MIN, "kdf": kdf})
 
 
 async def _cadastrar(ctx: Contexto) -> Resposta:
@@ -856,8 +858,9 @@ async def _historico_recifrado(ctx: Contexto, email: str, b: Json, sal: str, com
     Confere o histórico recifrado (o que veio junto + o das etapas com este sal) e devolve os comandos da
     transação: (antes da gravação do documento, depois dela). Só versões que existem, sem repetir.
     completo=True: tem de cobrir TODAS as versões (migração automática nunca descarta backup).
-    completo=False: recuperação, troca de senha e proteção avançada — uma cópia que já não abria fica de fora (as datas
-    das outras ficam).
+    completo=False: recuperação, troca de senha e proteção avançada — uma cópia que já não abria só fica de fora se o
+    navegador a listar em "descartadas" (as datas das outras ficam). Toda versão existente tem de vir recifrada, das
+    etapas ou listada: cliente antigo ou pedido sem o histórico não apaga cópias (409, nada muda).
     """
     hist = b.get("historico", [])
     if not isinstance(hist, list) or len(hist) > 10:
@@ -877,8 +880,17 @@ async def _historico_recifrado(ctx: Contexto, email: str, b: Json, sal: str, com
         "SELECT versao FROM kdf_etapas WHERE email = ? AND sal = ?", email, sal)}
     if etapas & {v for v, _ in novas}:
         raise Falha(400, "INVALID_REQUEST")                # a mesma cópia por dois caminhos
-    if completo and {v for v, _ in novas} | etapas != set(existentes):
-        # Cliente antigo, pedido truncado ou etapa que faltou não podem apagar backups numa migração automática.
+    desc = b.get("descartadas", [])
+    if not isinstance(desc, list) or len(desc) > 10 or (completo and desc):
+        raise Falha(400, "INVALID_REQUEST")                # a migração automática nunca descarta
+    descartadas: set[int] = set()
+    for item in desc:
+        v = _versao(item)
+        if v not in existentes or v in descartadas or v in etapas or any(v == x[0] for x in novas):
+            raise Falha(400, "INVALID_REQUEST")
+        descartadas.add(v)
+    if {v for v, _ in novas} | etapas | descartadas != set(existentes):
+        # Cliente antigo, pedido truncado ou etapa que faltou não apagam backups: cada cópia de fora tem de ser nomeada.
         raise Falha(409, "DATA_CHANGED")
     # cópias das etapas: ganham a data original e entram no histórico; a guarda confere que vieram TODAS
     # (se outra tentativa trocou as etapas no meio do caminho, a transação inteira é desfeita)
@@ -1045,7 +1057,7 @@ async def _concluir_recuperacao(ctx: Contexto) -> Resposta:
             raise Falha(409, "DATA_CHANGED")
         antes, depois = await _historico_recifrado(ctx, email, b, sal, completo=False)
     else:
-        if b.get("historico", []) != []:
+        if b.get("historico", []) != [] or b.get("descartadas", []) != []:
             raise Falha(400, "INVALID_REQUEST")
         antes, depois = [], [("DELETE FROM historico WHERE email = ?", (email,)), ("DELETE FROM kdf_etapas WHERE email = ?", (email,))]  # recomeçar: sem cópias
     await _lote_atomico(ctx.banco, [
@@ -1463,6 +1475,13 @@ async def _zo(ctx: Contexto, email: str, b: Json) -> Resposta:
             break
         if i and nome == tentativas[i - 1]:
             await asyncio.sleep(0.5)
+        if i:
+            # outra tentativa reenvia a conversa: o consentimento é lido de novo (retirado em outra aba ou aparelho
+            # depois da primeira ida, nada mais sai). A ida que já foi não volta atrás.
+            agora = await ctx.banco.primeiro("SELECT zo_consentimento FROM contas WHERE email = ?", email)
+            if not agora or not str(agora["zo_consentimento"] or "").startswith(atual):
+                ctx.evento("zo_consentimento_mudou", email)
+                raise Falha(403, "CONSENT_REQUIRED")
         comeco = time.monotonic()
         try:
             status, texto = await asyncio.wait_for(
@@ -1617,8 +1636,8 @@ async def _rota(ctx: Contexto) -> Resposta:
 
     if c == "/api/conta/senha":
         # Novo sal + nova prova + documento E histórico recifrados, tudo na mesma transação. O histórico recifrado
-        # (junto ou em etapas, /api/conta/chave/historico) substitui o antigo; cópia que não veio (não abria, ou
-        # cliente antigo) some, porque estava cifrada com a chave anterior.
+        # (junto ou em etapas, /api/conta/chave/historico) substitui o antigo; cópia que não abria só sai se vier
+        # listada em "descartadas" (estava cifrada com a chave anterior). Cliente antigo, sem o histórico: 409.
         sal, it, kdf = _sal(b.get("sal")), _iteracoes(b.get("iteracoes")), _kdf(b.get("kdf"))
         nova_prova, conteudo, va = _prova(b.get("prova")), _conteudo(b.get("conteudo")), _versao(b.get("versaoAnterior"))
         await _exigir_codigo_atual(ctx, email, conta, b.get("codigo"))
@@ -1774,7 +1793,7 @@ async def _rota(ctx: Contexto) -> Resposta:
         # cópia antiga dela (num backup do banco) com o SEGREDO abriria também o que for gravado depois. Numa transação:
         # documento e histórico recifrados com a chave nova, sal e prova novos, proteção ligada, cópia e links de
         # recuperação apagados e os outros aparelhos fora. Cópia do histórico que não veio recifrada some.
-        if set(b) - {"historico"} != {"avancada", "sal", "kdf", "prova", "conteudo", "versaoAnterior"} or b.get("kdf") != KDF_ARGON2:
+        if set(b) - {"historico", "descartadas"} != {"avancada", "sal", "kdf", "prova", "conteudo", "versaoAnterior"} or b.get("kdf") != KDF_ARGON2:
             raise Falha(400, "INVALID_REQUEST")
         sal, nova_prova = _sal(b.get("sal")), _prova(b.get("prova"))
         conteudo, va = _conteudo(b.get("conteudo")), _versao(b.get("versaoAnterior"))

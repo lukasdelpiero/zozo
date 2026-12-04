@@ -15,37 +15,31 @@ Os segredos **não** estão no export do banco: guarde um inventário deles (nom
 
 ## 0. Backup automático (diário, GitHub Actions)
 
-`.github/workflows/backup-d1.yml` exporta o banco de produção, confere com `conferir_backup.py` (falha se houver problema) e **cifra com age antes de sair do runner**. Guarda o `.sql.age` como artifact do GitHub por 30 dias e, se configurado, copia para uma nuvem sua. Falha = e-mail do GitHub. O arquivo é sempre o mesmo `.sql.age` cifrado: quem tiver acesso ao GitHub ou à nuvem **não** abre sem a chave privada do age.
+`.github/workflows/backup-d1.yml` exporta o banco de produção, confere com `conferir_backup.py` (falha se houver problema), **cifra com age antes de sair do runner** e copia o `.sql.age` para uma nuvem sua pelo rclone. Falha = e-mail do GitHub. Quem tiver acesso à nuvem **não** abre o arquivo sem a chave privada do age.
 
-**O workflow só funciona no branch principal (`main`)**: o agendamento e o botão "Run workflow" do GitHub só enxergam workflows do `main`. Mescle a PR (ou leve o arquivo para o `main`) antes do passo 4.
+**Nada sobe como artifact do GitHub** (mudou em 03/12/2026): o repositório é público e qualquer conta logada no GitHub baixaria os artifacts por 30 dias. Mesmo cifrado, é o banco inteiro. Sem `RCLONE_CONFIG` e `RCLONE_DESTINO`, o backup falha de propósito.
+
+**O workflow só funciona no branch principal (`main`)**: o agendamento e o botão "Run workflow" do GitHub só enxergam workflows do `main`.
 
 ### Preparar uma vez
 
 1. **Chave do age** (no seu computador): `winget install FiloSottile.age` e `age-keygen -o zozo-backup-chave.txt`. A linha `# public key: age1…` é a chave pública. **Guarde `zozo-backup-chave.txt` fora deste computador** (cofre de senhas e um pendrive): sem ela nenhum backup abre; com ela, todos abrem. Nunca a coloque no GitHub nem na nuvem dos backups. Perdeu a chave: os backups antigos ficam perdidos (o banco e o Time Travel do D1 não dependem dela); gere um par novo, troque `BACKUP_AGE_RECIPIENT` e siga.
 2. **Token da Cloudflare** (token da conta, não pessoal): abra https://dash.cloudflare.com/?to=/:account/api-tokens&permissionGroupKeys=%5B%7B%22key%22%3A%22d1%22%2C%22type%22%3A%22edit%22%7D%5D&name=ZoZo%20backup%20D1 (já vem com a permissão D1 e o nome preenchidos) — ou **Manage account → Account API tokens → Create Token → Create Custom Token → Get started**. Em **Permission policies**, recurso **Entire Account** e só a permissão **D1 Write** (o export do D1 exige escrita). **Review token → Create Token**; o valor aparece uma vez. O ID da conta: na página inicial da conta, menu ao lado do nome → **Copy Account ID**.
-3. **Segredos do GitHub**: repositório → Settings → Secrets and variables → Actions → New repository secret: `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID` e `BACKUP_AGE_RECIPIENT` (a chave pública `age1…`).
-4. **Primeiro teste**: Actions → "Backup do banco (D1)" → Run workflow. Abra a execução, baixe o artifact e teste abrir (abaixo).
-5. **Ligar todo dia** (03:17 de Brasília): no workflow, apague o `#` das duas linhas de `schedule` e publique no `main`. O GitHub pausa agendamentos de repositórios sem atividade por 60 dias: se isso acontecer, ele avisa por e-mail; reative em Actions.
+3. **Nuvem do backup (rclone)**. Funciona bem: **Google Drive**, **Dropbox**, **Backblaze B2** (chaves de aplicação; 10 GB grátis). OneDrive também funciona, mas o token pode vencer em ~90 dias (gere de novo quando o backup avisar falha).
+   - No seu computador: `winget install Rclone.Rclone`, depois `rclone config` → `n` (novo) → nome `gdrive` → tipo `drive` (Google Drive), `dropbox` ou `b2` → aceite os padrões → faça login no navegador quando pedir. Teste: `rclone mkdir gdrive:ZoZo-backups`.
+   - Prefira uma conta ou pasta só para isso. No Google Drive, escolha o escopo `drive.file` no `rclone config` (o rclone só enxerga o que ele mesmo criou).
+   - `rclone config file` mostra onde está o `rclone.conf`. Copie **só o bloco do remoto** (de `[gdrive]` até o fim dele).
+4. **Segredos do GitHub**: repositório → Settings → Secrets and variables → Actions → New repository secret: `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`, `BACKUP_AGE_RECIPIENT` (a chave pública `age1…`), `RCLONE_CONFIG` (o bloco do remoto) e `RCLONE_DESTINO` (ex.: `gdrive:ZoZo-backups`).
+5. **Primeiro teste**: Actions → "Backup do banco (D1)" → Run workflow. Confira o arquivo na nuvem e teste abrir (abaixo). Cada execução copia o `.sql.age`, nunca sobrescreve um que já existe e apaga da nuvem os que têm mais de 90 dias.
+6. **Artifacts antigos**: depois que o primeiro backup chegar na nuvem, apague os artifacts que ficaram de antes (Actions → cada execução → Artifacts → lixeira, ou `gh api repos/lukasdelpiero/zozo/actions/artifacts --jq '.artifacts[].id'` e `gh api -X DELETE repos/lukasdelpiero/zozo/actions/artifacts/<id>`).
 
-### Onde guardar uma segunda cópia (escolha uma)
+### Cópia também no computador (opcional)
 
-O artifact do GitHub vence em 30 dias e fica na mesma conta do código. Para uma cópia independente:
-
-**A) Direto do GitHub para a nuvem (rclone)** — não depende do seu computador ligado.
-- Funciona bem: **Google Drive**, **Dropbox**, **Backblaze B2** (chaves de aplicação; 10 GB grátis). OneDrive também funciona, mas o token pode vencer em ~90 dias (gere de novo quando o backup avisar falha). Proton Drive no rclone ainda é beta: prefira o caminho B.
-- No seu computador: `winget install Rclone.Rclone`, depois `rclone config` → `n` (novo) → nome `gdrive` → tipo `drive` (Google Drive), `dropbox` ou `b2` → aceite os padrões → faça login no navegador quando pedir. Teste: `rclone mkdir gdrive:ZoZo-backups`.
-- Prefira uma conta ou pasta só para isso. No Google Drive, escolha o escopo `drive.file` no `rclone config` (o rclone só enxerga o que ele mesmo criou).
-- `rclone config file` mostra onde está o `rclone.conf`. Copie **só o bloco do remoto** (de `[gdrive]` até o fim dele) para o segredo `RCLONE_CONFIG` e crie `RCLONE_DESTINO` = `gdrive:ZoZo-backups`.
-- Pronto: cada execução copia o `.sql.age` para lá, nunca sobrescreve um que já existe e apaga da nuvem os que têm mais de 90 dias.
-
-**B) Para uma pasta sincronizada no seu computador** — OneDrive, **Proton Drive**, Google Drive para computador, Dropbox ou um HD externo. Nenhuma senha de nuvem fica no GitHub.
-- Precisa do GitHub CLI com login: `winget install GitHub.cli` e `gh auth login`.
-- Teste: `.\api\dev\baixar_backup.ps1 -Pasta "$env:USERPROFILE\OneDrive\ZoZo-backups"` (troque pela pasta do Proton Drive, Google Drive etc.). Ele baixa só os backups que ainda não estão lá. `-ManterDias 365` apaga os de mais de um ano.
-- Agendar todo dia às 09:00 (num terminal, uma vez): `schtasks /Create /SC DAILY /ST 09:00 /TN "ZoZo backup" /TR "powershell -NoProfile -ExecutionPolicy Bypass -File C:\Users\Lukas\OneDrive\2026\zozo\app\api\dev\baixar_backup.ps1 -Pasta C:\Users\Lukas\OneDrive\ZoZo-backups"`. Se o computador estiver desligado, o dia seguinte pega o que faltou (os artifacts duram 30 dias).
+Para ter os backups numa pasta sincronizada (OneDrive, Proton Drive, HD externo), use o próprio rclone a partir da nuvem: `rclone copy gdrive:ZoZo-backups "$env:USERPROFILE\OneDrive\ZoZo-backups" --ignore-existing`. Dá para agendar com `schtasks`, como antes.
 
 ### Abrir um backup
 
-Pegue o `zozo-AAAA-MM-DD.sql.age` (artifact do GitHub, pasta da nuvem ou do computador) e: `age -d -i zozo-backup-chave.txt -o zozo.sql zozo-AAAA-MM-DD.sql.age`. Daí em diante, siga a seção 2 com esse `zozo.sql`. Teste abrir um backup de vez em quando: backup que nunca foi aberto não é backup comprovado.
+Pegue o `zozo-AAAA-MM-DD.sql.age` (da nuvem ou da pasta do computador) e: `age -d -i zozo-backup-chave.txt -o zozo.sql zozo-AAAA-MM-DD.sql.age`. Daí em diante, siga a seção 2 com esse `zozo.sql`. Teste abrir um backup de vez em quando: backup que nunca foi aberto não é backup comprovado.
 
 ## 1. Fazer o backup à mão (cópia independente)
 

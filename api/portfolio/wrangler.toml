@@ -33,7 +33,9 @@ ORIGENS = "https://usezozo.com.br"
 CONTATO_PARA = "lukas.delpiero@outlook.com.br"
 EMAIL_REMETENTE = "ZoZo Portfólio <nao-responda@usezozo.com.br>"
 
-# Limites de envio: 2 por minuto por IP e 10 por minuto no total (namespace_id: número livre, único na conta)
+# Limites: 2 tentativas por minuto por IP (conferido primeiro) e 10 envios válidos por minuto no geral (só gasto depois
+# do CAPTCHA aceito). O binding da Cloudflare é aproximado e contado por local: não é um teto mundial rígido
+# (namespace_id: número livre, único na conta)
 [[ratelimits]]
 name = "LIMITE_IP"
 namespace_id = "7101"

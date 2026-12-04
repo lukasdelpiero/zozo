@@ -15,6 +15,7 @@ Segredos (wrangler secret put): SEGREDO, TURNSTILE_SECRET, GOOGLE_CLIENT_SECRET,
   Zo, o assistente: binding AI (Workers AI, [ai] no wrangler.toml) e a variável ZO_MODELO ("@cf/…", principal,reserva).
 Variáveis de e-mail (wrangler.toml): EMAIL_REMETENTE, URL_PUBLICA
 """
+import asyncio
 import json
 from collections.abc import Mapping, Sequence
 from http import HTTPMethod
@@ -84,22 +85,64 @@ class BancoD1:
         return [int(_py(r)["meta"]["changes"]) for r in resultados]
 
 
+# Chamadas externas (Turnstile, Pwned Passwords, Resend): no máximo 10 s e 256 KB. Passou do tempo, resposta
+# declarada maior que o limite ou falha de rede: (0, "") — quem chama trata como serviço indisponível (auditoria
+# 03/12, F05). O AbortSignal do JS corta o fetch de verdade; o wait_for do Python é a segunda trava.
+_ESPERA_S = 10
+_LIMITE_RESPOSTA = 256 * 1024
+
+
+def _sinal_de_tempo(segundos: int) -> Any:
+    try:
+        from js import AbortSignal
+        return AbortSignal.timeout(segundos * 1000)
+    except Exception:  # noqa: BLE001 — fora do Worker (testes): só o wait_for vale
+        return None
+
+
+def _tamanho_declarado(r: Any) -> int | None:
+    try:
+        v = r.headers.get("content-length")
+    except Exception:  # noqa: BLE001
+        return None
+    v = None if v is None or v is _JSNULL else str(v)
+    return int(v) if v and v.isdigit() else None
+
+
+async def _pedir(url: str, limite: int = _LIMITE_RESPOSTA, **opcoes: Any) -> tuple[int, str]:
+    sinal = _sinal_de_tempo(_ESPERA_S)
+    if sinal is not None:
+        opcoes["signal"] = sinal
+
+    async def ir() -> tuple[int, str | None]:
+        r = await fetch(url, **opcoes)
+        tamanho = _tamanho_declarado(r)
+        if tamanho is not None and tamanho > _LIMITE_RESPOSTA:
+            return int(r.status), None
+        return int(r.status), await r.text()
+
+    try:
+        status, texto = await asyncio.wait_for(ir(), _ESPERA_S + 2)
+    except Exception:  # noqa: BLE001 — tempo esgotado, rede ou corte pelo sinal: indisponível
+        return 0, ""
+    if texto is None or len(texto) > _LIMITE_RESPOSTA:      # sem content-length: confere depois de ler
+        return 0, ""
+    return status, texto[:limite]
+
+
 class Servicos:
     def __init__(self, env: Any) -> None:
         self.env = env
 
     async def http_get(self, url: str, cabecalhos: Mapping[str, str]) -> tuple[int, str]:
-        r = await fetch(url, method=HTTPMethod.GET, headers=dict(cabecalhos))
-        return int(r.status), await r.text()
+        return await _pedir(url, method=HTTPMethod.GET, headers=dict(cabecalhos))
 
     async def http_post(self, url: str, campos: Mapping[str, str]) -> tuple[int, str]:
-        r = await fetch(url, method=HTTPMethod.POST, body=urlencode(campos),
-                        headers={"Content-Type": "application/x-www-form-urlencoded"})
-        return int(r.status), await r.text()
+        return await _pedir(url, method=HTTPMethod.POST, body=urlencode(campos),
+                            headers={"Content-Type": "application/x-www-form-urlencoded"})
 
     async def http_post_json(self, url: str, cabecalhos: Mapping[str, str], corpo: str, limite: int = 2000) -> tuple[int, str]:
-        r = await fetch(url, method=HTTPMethod.POST, body=corpo, headers=dict(cabecalhos))
-        return int(r.status), (await r.text())[:limite]        # Resend: só o começo interessa
+        return await _pedir(url, limite, method=HTTPMethod.POST, body=corpo, headers=dict(cabecalhos))   # Resend: só o começo
 
     async def ia(self, modelo: str, corpo: str, limite: int) -> tuple[int, str]:
         """Zo: o modelo do Workers AI pelo binding AI (sem chave: é a própria conta do Worker)."""

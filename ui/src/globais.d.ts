@@ -264,7 +264,7 @@ declare global {
   interface CardResumo {
     ariaLabel: string;
     segmentos?: SegmentoRosca[];
-    esquerda: { valor: unknown; label: string };
+    esquerda: { valor: unknown; label: FilhoDom };
     direita: { valor?: unknown; texto?: string; label: string };
     onClick?: () => void;
     progresso?: number;
@@ -275,7 +275,7 @@ declare global {
     estadoCarregamento(state: EstadoZoZo, keys: ChaveDados[], onRetry: () => void, opts?: { skeleton?: HTMLElement }): HTMLElement | null;
     carregado<K extends ChaveDados>(state: EstadoZoZo, chave: K): DadosEstado[K];
     pagina(cls: string, ...children: FilhoDom[]): HTMLElement;
-    valorResumo(valor: unknown, subtitulo: string, align: "left" | "right"): HTMLElement;
+    valorResumo(valor: unknown, subtitulo: FilhoDom, align: "left" | "right"): HTMLElement;
     cardResumoDonut(cfg: CardResumo): HTMLElement;
     detalheLinha(rotulo: string, valor: FilhoDom, cls?: string): HTMLElement;
     detalheSecao(titulo: string | null, ...children: FilhoDom[]): HTMLElement;
@@ -359,7 +359,11 @@ declare global {
   interface ZoZoDetailPanel { create(workspaceEl: HTMLElement, panelEl: HTMLElement): PainelInformacoes }
 
   /** js/components/dividir.ts — dividir uma transação entre perfis */
-  interface ZoZoDividir { abrir(original: LancamentoTela, ctx: ContextoApp, aoTerminar?: (id: string) => void): void }
+  /** Uma parte da divisão como a janela devolve (valor em reais) */
+  interface ParteDivisao { descricao: string; data: string; categoriaId: string; perfilId: string; valor: number }
+  /** aoConfirmar: transação ainda não criada (a janela só devolve as partes); partes: a divisão escolhida antes */
+  interface OpcoesDividir { aoConfirmar?: (partes: ParteDivisao[]) => void; partes?: ParteDivisao[] | null }
+  interface ZoZoDividir { abrir(original: LancamentoTela, ctx: ContextoApp, aoTerminar?: (id: string) => void, opcoes?: OpcoesDividir): void }
 
   /** js/components/menu.ts — menu suspenso com submenus */
   interface ApiMenu { fechar(): void; atualizar(): void; voltar(): void }
@@ -775,9 +779,17 @@ declare global {
     png(el: HTMLElement, nomeArquivo: string, opts?: { fundo?: string; escala?: number; semSombra?: boolean }): Promise<void>;
     baixar(conteudo: Blob, nomeArquivo: string): void;
   }
+  /** js/core/planilha.ts — CSV e XLSX gerados no navegador, sem biblioteca (fatura) */
+  type CelulaPlanilha = string | number | null;
+  interface ZoZoPlanilha {
+    csv(linhas: CelulaPlanilha[][]): string;
+    xlsx(linhas: CelulaPlanilha[][], aba: string): Uint8Array;
+    crc32(b: Uint8Array): number;
+  }
   interface ItemCatalogoTeste { secao: string; sub?: string; rotulo: string; tipo: "tela" | "painel" | "janela" | "menu" | "externo"; abrir(): unknown; conta?: boolean }
   interface ZoZoGlobal {
     captura: ZoZoCaptura;
+    planilha: ZoZoPlanilha;
     /** js/components/demonstracao.ts — conta demo: avisos e botão do painel (Alt + Shift + D) */
     demonstracao: { avisos(): boolean; abrir(): void; aplicarPainel(): void };
     /** páginas de Design (só modo teste, components/design.ts, carregado sob demanda) */

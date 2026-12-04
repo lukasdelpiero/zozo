@@ -205,3 +205,98 @@ test("ZO-15: a biometria demorou e a conversa acabou: a exclusão não acontece"
   assert.equal(JSON.parse(await r.confirmar()).cancelado, true);
   assert.equal((await lancs()).length, 1);
 });
+
+/* ---------- Auditoria do Zo de 03/12/2026 (AUDITORIA_ZO.md, DEZ-01 a DEZ-07) ---------- */
+
+test("DEZ-01: cartão montado em reais não grava depois da troca para dólar; o serviço recusa referência de outra moeda", async () => {
+  const { t, zo, base, lancs } = await cenario();
+  await t.req(t.A.updateConfig, { multicambio: true });
+  const r = await zo.executar("criar_transacao", args({ ...base, descricao: "Em reais", valor: 31 }));
+  assert.equal(r.tipo, "escrita");
+  await t.req(t.A.updateConfig, { moeda: "USD" });
+  assert.equal(JSON.parse(await r.confirmar()).erro, "STALE_PROPOSAL");
+  assert.deepEqual(await lancs(), []);                                          // nada em dólar
+  await t.req(t.A.updateConfig, { moeda: "BRL" });
+  assert.deepEqual(await lancs(), []);                                          // nem em reais
+  // em dólar, uma conta ou categoria do Real não entra numa transação nova (nem pelo serviço direto)
+  await t.req(t.A.updateConfig, { moeda: "USD" });
+  await assert.rejects(t.req(t.A.createLancamento, { lancamento: { data: DIA, descricao: "X", valor: 5, tipo: "debito", contaId: base.conta_id } }),
+    (e) => e.code === "CURRENCY_MISMATCH");
+  await assert.rejects(t.req(t.A.createLancamento, { lancamento: { data: DIA, descricao: "X", valor: 5, tipo: "regular", categoriaId: base.categoria_id } }),
+    (e) => e.code === "CURRENCY_MISMATCH");
+});
+
+test("DEZ-02: exclusão confere, na gravação, o que ela alcança; transação nova depois do cartão impede", async () => {
+  const { t, zo, banco, k, base, lancs } = await cenario({ tela: { verificarIdentidade: async () => "ok" } });   // biometria aceita
+  const rc = await zo.executar("excluir_conta", args({ id: banco.id }));
+  const rk = await zo.executar("excluir_categoria", args({ id: k.id }));
+  await (await zo.executar("criar_transacao", args(base))).confirmar();         // entrou depois dos dois cartões
+  assert.equal(JSON.parse(await rc.confirmar()).erro, "STALE_PROPOSAL");
+  assert.equal(JSON.parse(await rk.confirmar()).erro, "STALE_PROPOSAL");
+  assert.ok((await t.req(t.A.getContas)).contas.some((c) => c.id === banco.id));
+  assert.ok((await t.req(t.A.getCategorias)).categorias.some((c) => c.id === k.id));
+  assert.equal((await lancs())[0].contaId, banco.id);
+  // cartão novo, com o impacto de agora: apaga
+  const ok = await zo.executar("excluir_conta", args({ id: banco.id }));
+  assert.equal(JSON.parse(await ok.confirmar()).ok, true);
+  assert.equal((await lancs())[0].contaId, null);
+});
+
+test("DEZ-02: perfil com ajuste de fatura novo depois da marca não é apagado", async () => {
+  const t = carregar();
+  const { perfil } = await t.req(t.A.createPerfil, { perfil: { nome: "Ana" } });
+  const { marca } = await t.req(t.A.getImpactoExclusao, { tipo: "perfil", id: perfil.id });
+  await t.req(t.A.salvarFatura, { perfilId: perfil.id, mes: 11, ano: 2026, contribuicoes: [{ descricao: "Extra", valor: 10 }], descontos: [], arredondamentos: [] });
+  await assert.rejects(t.req(t.A.deletePerfil, { id: perfil.id, esperado: marca }), (e) => e.code === "STALE_PROPOSAL");
+  assert.equal((await t.req(t.A.getPerfis)).perfis.length, 1);
+  const agora = (await t.req(t.A.getImpactoExclusao, { tipo: "perfil", id: perfil.id })).marca;
+  await t.req(t.A.deletePerfil, { id: perfil.id, esperado: agora });
+  assert.equal((await t.req(t.A.getPerfis)).perfis.length, 0);
+});
+
+test("DEZ-03: orçamento de um mês mudado depois do cartão não é sobrescrito", async () => {
+  const { t, zo, k } = await cenario();
+  const r = await zo.executar("editar_categoria", args({ id: k.id, orcamento: 200, tipo_orcamento: "mensal", mes: "2026-12" }));
+  await t.req(t.A.updateCategoria, { id: k.id, orcamentoMes: { mes: "2026-12", valor: 350 } });
+  assert.equal(JSON.parse(await r.confirmar()).erro, "STALE_PROPOSAL");
+  const c = (await t.req(t.A.getCategorias, { mes: "2026-12" })).categorias.find((x) => x.id === k.id);
+  assert.equal(c.reservado, 350);
+});
+
+test("DEZ-04: conversa que acabou enquanto a gravação esperava a fila não grava", async () => {
+  let vale = true;
+  // a conversa acaba enquanto o marco da lixeira é aberto (a fila do serviço estava ocupada)
+  const pre = await cenario();
+  const zo = pre.t.Z.zoFerramentas.criar((a, d) => { if (a === pre.t.A.abrirMarco) vale = false; return pre.t.req(a, d); }, { perfis: () => false, vigente: () => vale });
+  const r = await zo.executar("criar_transacao", args(pre.base));
+  assert.equal(JSON.parse(await r.confirmar()).cancelado, true);
+  assert.deepEqual(await pre.lancs(), []);
+  // ...ou já dentro do lote, na vez dele: nada muda
+  vale = true;
+  const zo2 = pre.t.Z.zoFerramentas.criar((a, d) => pre.t.req(a, d), {
+    perfis: () => false, vigente: () => vale, lote: (passo) => pre.t.Z.servico.lote((x) => { vale = false; return passo(x); }) });
+  const r2 = await zo2.executar("criar_transacao", args(pre.base));
+  assert.equal(JSON.parse(await r2.confirmar()).cancelado, true);
+  assert.deepEqual(await pre.lancs(), []);
+});
+
+test("DEZ-05: o mesmo movimento importado antes sem FITID não duplica quando volta com FITID", async () => {
+  const { t, banco } = await cenario();
+  const it = { data: DIA, descricao: "Mercado", valor: 80, tipo: "debito" };
+  assert.deepEqual(await t.req(t.A.importarLancamentos, { contaId: banco.id, itens: [it] }), { importados: 1, repetidos: 0 });       // CSV ou OFX antigo
+  assert.deepEqual(await t.req(t.A.importarLancamentos, { contaId: banco.id, itens: [{ ...it, origemId: "FIT-1" }] }), { importados: 0, repetidos: 1 });
+  assert.deepEqual(await t.req(t.A.importarLancamentos, { contaId: banco.id, itens: [{ ...it, origemId: "FIT-1" }] }), { importados: 0, repetidos: 1 });
+  // outra compra igual com outro FITID é outra compra: entra
+  assert.deepEqual(await t.req(t.A.importarLancamentos, { contaId: banco.id, itens: [{ ...it, origemId: "FIT-2" }] }), { importados: 1, repetidos: 0 });
+  assert.equal((await t.req(t.A.getLancamentos)).lancamentos.length, 2);
+});
+
+test("DEZ-07: espaço entre dígitos e OFX com agrupamento ou fração de centavo são recusados", () => {
+  const { Z } = carregar();
+  for (const ruim of ["12 34", "1 234,56"]) assert.equal(Z.importar.valor(ruim), null, ruim);
+  assert.equal(Z.importar.valor("R$ 12,34"), 12.34);
+  const ofx = (v) => "<OFX><STMTTRN><TRNTYPE>DEBIT<DTPOSTED>20261103<TRNAMT>" + v + "<FITID>a<MEMO>Café</STMTTRN></OFX>";
+  for (const ruim of ["1.234", "1,234.56", "1.234,56", "12 34", "0.001"]) assert.equal(Z.importar.ler(ofx(ruim)).itens.length, 0, ruim);
+  const bons = { "-25.00": -25, "1234.5": 1234.5, "-1234,56": -1234.56, "10.500": 10.5, "+7": 7 };
+  for (const [v, n] of Object.entries(bons)) assert.equal(Z.importar.ler(ofx(v)).itens[0].valor, n, v);
+});

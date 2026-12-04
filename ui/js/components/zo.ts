@@ -546,8 +546,10 @@
       for (let rodada = 0; rodada < MAX_RODADAS; rodada += 1) {
         const envio = recentes();
         if (excede(envio)) {
-          // o próprio pedido já passou do limite (muitas ferramentas seguidas): o que foi confirmado está gravado
-          const aviso = "O pedido ficou longo demais para eu continuar. O que você confirmou foi feito. Pode me dizer o resto de outro jeito?";
+          // o próprio pedido já passou do limite (muitas ferramentas seguidas). Quem diz o que foi gravado são os
+          // recibos de cada confirmação, não este aviso (DEZ-09)
+          const aviso = "O pedido ficou longo demais para eu continuar. " + (gravou ? "O que aparece como Gravado acima ficou salvo." : "Nada foi gravado.")
+            + " Pode me dizer o resto de outro jeito?";
           nota(aviso);
           historico.push({ papel: "assistente", texto: aviso, chamadas: [] });
           break;
@@ -598,7 +600,7 @@
       if (gravou) {
         // o que a pessoa confirmou JÁ foi gravado: a conversa mantém essa parte (repetir o pedido duplicaria) e o Zo
         // fica sabendo pela nota; só a resposta final faltou
-        const aviso = "O que você confirmou foi feito. Só não consegui terminar a resposta.";
+        const aviso = "O que aparece como Gravado acima ficou salvo. Só não consegui terminar a resposta.";
         nota(aviso + " " + ((x && x.friendly) || FR.ZO_FAILED));
         historico.push({ papel: "assistente", texto: aviso, chamadas: [] });
       } else {

@@ -35,7 +35,7 @@
   }
 
   /** Bloco "valor / subtítulo" usado nos cards de resumo */
-  function valorResumo(valor: unknown, subtitulo: string, align: "left" | "right"): HTMLElement {
+  function valorResumo(valor: unknown, subtitulo: FilhoDom, align: "left" | "right"): HTMLElement {
     return h("div", { class: align === "left" ? ZoZo.pecas.resumoDepois : ZoZo.pecas.resumoAntes },
       h("span", { class: ZoZo.pecas.resumoValor }, typeof valor === "string" ? valor : F.moeda(valor)),
       h("span", { class: ZoZo.pecas.resumoRotulo }, subtitulo));

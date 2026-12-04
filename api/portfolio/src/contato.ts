@@ -164,9 +164,10 @@ export async function contato(req: Request, env: Ambiente): Promise<Response> {
     return json(503, { erro: "indisponivel" });
   }
 
+  // 1º o limite do IP (tentativas, barato). A cota geral só é gasta por um pedido válido, com CAPTCHA aceito, logo
+  // antes do envio (a chamada paga): um IP bloqueado ou pedidos inválidos não esgotam a cota dos outros visitantes.
   const ip = req.headers.get("CF-Connecting-IP") || "";
-  const [porIp, geral] = await Promise.all([env.LIMITE_IP.limit({ key: ip || "sem-ip" }), env.LIMITE_GERAL.limit({ key: "todos" })]);
-  if (!porIp.success || !geral.success) { registrar("limite"); return json(429, { erro: "limite" }, { "Retry-After": "60" }); }
+  if (!(await env.LIMITE_IP.limit({ key: ip || "sem-ip" })).success) { registrar("limite"); return json(429, { erro: "limite" }, { "Retry-After": "60" }); }
 
   const bruto = await lerCorpo(req);
   if (bruto === null) return json(413, { erro: "tamanho" });
@@ -179,6 +180,7 @@ export async function contato(req: Request, env: Ambiente): Promise<Response> {
   if (!(await captchaOk(env, v.dados.turnstile, ip, new URL(origem).hostname))) { registrar("captcha"); return json(400, { erro: "captcha" }); }
   // robô que preencheu o campo escondido: responde como sucesso (não ensina o que deu errado), mas não envia
   if (v.dados.armadilha) { registrar("armadilha"); return json(200, { ok: true }); }
+  if (!(await env.LIMITE_GERAL.limit({ key: "todos" })).success) { registrar("limite_geral"); return json(429, { erro: "limite" }, { "Retry-After": "60" }); }
   if (!(await enviarEmail(env, v.dados))) { registrar("falha_envio"); return json(502, { erro: "envio" }); }
   registrar("enviado");
   return json(200, { ok: true });

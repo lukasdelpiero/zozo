@@ -293,8 +293,15 @@
   const CONTAS_PAGAMENTO = ["corrente", "poupanca", "outros"];
   function pagarFatura(ctx: ContextoApp, cartao: ContaTela, aoPagar?: () => void) {
     const comPerfis = ZoZo.recursos.perfis();
-    Promise.all([ctx.loadData("contas", A.getContas), comPerfis ? ctx.loadData("perfis", A.getPerfis) : null]).then(([dc, dp]) => {
-      const fatura = Math.max(0, F.numero(cartao.valor));
+    Promise.all([ctx.loadData("contas", A.getContas), comPerfis ? ctx.loadData("perfis", A.getPerfis) : null,
+      ctx.bridge.request(A.getFaturasAPagar, { id: cartao.id })]).then(([dc, dp, fp]) => {
+      const fatura = Math.max(0, F.numero(fp.total));          // dívida inteira do cartão: o máximo que dá para pagar
+      // faturas fechadas não pagas (a mais antiga primeiro); mais de uma: a opção "todas" soma as fechadas
+      const rotuloFatura = (f: RespostasLeitura["getFaturasAPagar"]["faturas"][number]) =>
+        (f.mes ? F.mesAno(f.mes + "-01") : "Saldo anterior") + " · " + F.moeda(f.aPagar);
+      const opcoesFatura = fp.faturas.map((f) => ({ value: f.mes || "anterior", label: rotuloFatura(f), valor: f.aPagar }));
+      if (opcoesFatura.length > 1) opcoesFatura.push({ value: "", label: "Todas as fechadas · " + F.moeda(fp.fechadas), valor: fp.fechadas });
+      let escolhida = opcoesFatura.length ? opcoesFatura[opcoesFatura.length - 1] : null;
       const contas: ContaTela[] = ((dc && dc.contas) || []).filter((c) => CONTAS_PAGAMENTO.includes(c.tipo) && !c.oculta);
       const perfis: Perfil[] = ((dp && dp.perfis) || []).filter((p) => !p.arquivado);
       const centavos = (v: number) => Math.round(v * 100);
@@ -306,13 +313,19 @@
         classe: "modal--nova-conta modal--titulo-central",
         passo: (api) => {
           const leitura = (valor: string) => { const i = UI.Input({ value: valor, class: "input--leitura" }); i.readOnly = true; return i; };
-          const valor = campoDinheiro(fatura);
+          // começa com a fatura fechada (ou a soma das fechadas); sem fatura fechada, com a dívida do ciclo aberto
+          const valor = campoDinheiro(escolhida ? escolhida.valor : fatura);
+          const seletorFatura = opcoesFatura.length > 1 ? UI.Select(opcoesFatura.map((o) => ({ value: o.value, label: o.label })), { value: escolhida ? escolhida.value : "" }) : null;
+          if (seletorFatura) seletorFatura.addEventListener("change", () => {
+            escolhida = opcoesFatura.find((o) => o.value === seletorFatura.value) || null;
+            if (escolhida) { valor.input.value = F.moedaEditavel(escolhida.valor); atualizarRestante(); }
+          });
           const erro = h("p", { class: P.erroForm, role: "alert" });
           // Restante a pagar: fatura − valor digitado (vermelho se passar da fatura)
           const restanteEl = h("span", { class: P.restanteValor, "aria-live": "polite" });
           const atualizarRestante = () => {
             const v = valor.ler();
-            const resto = centavos(fatura) - (Number.isFinite(v) ? centavos(v) : 0);
+            const resto = centavos(escolhida ? escolhida.valor : fatura) - (Number.isFinite(v) ? centavos(v) : 0);
             restanteEl.textContent = (resto < 0 ? "−" : "") + F.moeda(Math.abs(resto) / 100);
             restanteEl.classList.toggle("is-negative", resto < 0);
           };
@@ -365,11 +378,12 @@
               : centavos(v) > centavos(fatura) ? FR.PAYMENT_ABOVE_INVOICE
               : perfilBtn && perfis.length && !perfil ? FR.PROFILE_REQUIRED
               : !conta ? FR.PAYMENT_ACCOUNT
-              : centavos(v) > centavos(F.numero(conta.valor)) ? FR.INSUFFICIENT_FUNDS : "";
+              : centavos(v) > centavos(F.numero(conta.valor)) ? "A conta " + conta.nome + " tem " + F.moeda(conta.valor) + " e o pagamento é de " + F.moeda(v) + "." : "";
             if (problema || !conta) { erro.textContent = problema || FR.PAYMENT_ACCOUNT; return; }
             erro.textContent = "";
             btn.disabled = true;
-            ctx.bridge.request(A.pagarFatura, { cartaoId: cartao.id, contaId: conta.id, valor: v, perfilId: perfil ? perfil.id : null })
+            ctx.bridge.request(A.pagarFatura, { cartaoId: cartao.id, contaId: conta.id, valor: v, perfilId: perfil ? perfil.id : null,
+              fatura: escolhida && escolhida.value ? escolhida.value : null })
               .then(() => { api.fechar(); ctx.toast("Pagamento realizado com sucesso."); return ctx.recarregarTudo().then(() => { if (aoPagar) aoPagar(); }); })
               .catch((e: ErroPonte) => { erro.textContent = e.friendly; btn.disabled = false; });
           };
@@ -380,7 +394,10 @@
             corpo: h("div", { class: ZoZo.estrutura.janelaForm },
               semFatura ? h("p", { class: ZoZo.estrutura.modalTexto }, FR.NO_INVOICE) : null,
               UI.Field("Nome", leitura(cartao.nome)),
-              h("div", { class: P.linhaForm2 }, UI.Field("4 últimos dígitos", leitura(cartao.ultimos4Digitos || "—")), UI.Field("Saldo (fatura atual)", valor.el)),
+              h("div", { class: P.linhaForm2 }, UI.Field("4 últimos dígitos", leitura(cartao.ultimos4Digitos || "—")),
+                UI.Field("Fatura", seletorFatura || leitura(escolhida ? rotuloFatura(fp.faturas[0])
+                  : fp.aberta > 0 ? "Em aberto · " + F.moeda(fp.aberta) : "Nenhuma fatura fechada"))),
+              UI.Field("Valor a pagar", valor.el, { hint: "Dívida total do cartão: " + F.moeda(fatura) }),
               h("div", { class: perfilBtn ? P.linhaForm2 : undefined },
                 perfilBtn ? UI.Field("Perfil", perfilBtn) : null,
                 campoConta),

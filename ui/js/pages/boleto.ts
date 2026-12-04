@@ -324,6 +324,30 @@
     window.print();
   }
 
+  /* ---------------- Planilha (CSV e XLSX) ----------------
+     As mesmas linhas da folha: transações (com o sinal de como entram no total), ajustes, pagamentos recebidos e o
+     resumo. Gerada no aparelho (ZoZo.planilha); o arquivo baixado não é cifrado. */
+  function linhasDaPlanilha(st: EstadoFatura, nome: string): CelulaPlanilha[][] {
+    const dataBr = (iso: string) => { const d = F.parseData(iso); return d ? d.toLocaleDateString("pt-BR") : ""; };
+    const linhas: CelulaPlanilha[][] = [["Data", "Conta", "Final", "Descrição", "Parcela", "Valor"]];
+    (st.lancamentos || []).forEach((l) => linhas.push([dataBr(l.data), l.nomeConta || "", l.ultimos4Digitos || "", l.descricao, parcela(l),
+      r2(F.numero(l.valor) * sinalDoTipo(l.tipo))]));
+    const ajustes = (titulo: string, lista: AjusteTela[], valor: (x: AjusteTela) => number) => lista
+      .filter((x) => x.descricao.trim() || F.numero(x.valor))
+      .forEach((x) => linhas.push(["", titulo, "", x.descricao.trim(), "", r2(valor(x))]));
+    if (!st.consulta) {
+      ajustes("Contribuição", st.contribuicoes, (x) => Math.abs(F.numero(x.valor)) * R().sinalContribuicao);
+      ajustes("Desconto", st.descontos, (x) => Math.abs(F.numero(x.valor)) * R().sinalDesconto);
+      ajustes("Arredondamento", st.arredondamentos, (x) => F.numero(x.valor) * R().sinalArredondamento);
+      st.recebimentos.forEach((l) => linhas.push([dataBr(l.data), "Pagamento recebido", "", l.nomeConta || "", "", r2(-F.numero(l.valor))]));
+    }
+    const t = calcular(st);
+    linhas.push([], ["", "Fatura", "", nome + " · " + F.mesNome(st.mes - 1) + " " + st.ano, "", null], ["", "Total das transações", "", "", "", t.lancamentos]);
+    if (t.saldoAnterior) linhas.push(["", t.saldoAnterior > 0 ? "Saldo anterior em aberto" : "Crédito anterior", "", "", "", t.saldoAnterior]);
+    linhas.push(["", st.consulta ? "Total" : "Total a pagar", "", "", "", t.aPagar]);
+    return linhas;
+  }
+
   /* ---------------- PNG ----------------
      A folha é montada fora da tela, na largura A4 e sem a escala da prévia (que mudaria as medidas calculadas), e
      vira imagem em ZoZo.captura (sem biblioteca, dentro da CSP). Nada sai do aparelho. */
@@ -363,6 +387,8 @@
       onClick: (e) => { const b = e.currentTarget as HTMLElement; if (pronto(st) && st.pixCodigo) navigator.clipboard.writeText(st.pixCodigo).then(() => UI.confirmarNoBotao(b, "Código Pix copiado"), () => ctx.toast("Não foi possível copiar.", { tone: "error" })); } });
     const imprimirBtn = UI.Button("Imprimir ou salvar PDF", { variant: "primary", icon: "imprimir", class: "btn--block", onClick: () => imprimir() });
     const pngBtn: HTMLButtonElement = UI.Button("Baixar imagem PNG", { variant: "secondary", icon: "baixar", class: "btn--block", onClick: () => baixarPng(pngBtn) });
+    const csvBtn = UI.Button("Baixar CSV", { variant: "secondary", icon: "baixar", class: "btn--block", onClick: () => baixarPlanilha("csv") });
+    const xlsxBtn = UI.Button("Baixar XLSX", { variant: "secondary", icon: "baixar", class: "btn--block", onClick: () => baixarPlanilha("xlsx") });
 
     function atualizarResumo() {
       const sit = pronto(st) ? situacao(calcular(st)) : null;
@@ -373,6 +399,7 @@
       copiarPix.hidden = !st.pixCodigo;
       imprimirBtn.disabled = !pronto(st);
       pngBtn.disabled = !pronto(st);
+      csvBtn.disabled = xlsxBtn.disabled = !pronto(st);
       avisoPix.textContent = invalido(st) ? "Corrija o valor marcado em vermelho para imprimir a fatura."
         : pronto(st) && !st.pix ? "Para incluir o QR code Pix, cadastre sua chave em Configurações › Geral › PIX." : "";
     }
@@ -507,6 +534,18 @@
         .finally(() => { botao.disabled = !pronto(st); });
     }
 
+    function baixarPlanilha(formato: "csv" | "xlsx") {
+      if (!st.perfilId) { ctx.toast("Selecione um perfil.", { tone: "error" }); perfilSel.focus(); return; }
+      if (invalido(st)) { ctx.toast("Há um valor inválido nos ajustes da fatura.", { tone: "error" }); return; }
+      if (!pronto(st)) { ctx.toast("Espere as transações carregarem.", { tone: "error" }); return; }
+      const linhas = linhasDaPlanilha(st, nomeDaFatura(st, cartoes));
+      const arquivo = formato === "csv"
+        ? new Blob([ZoZo.planilha.csv(linhas)], { type: "text/csv;charset=utf-8" })
+        : new Blob([ZoZo.planilha.xlsx(linhas, "Fatura") as BlobPart], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" });
+      ZoZo.captura.baixar(arquivo, nomeDoArquivo(st) + "." + formato);
+      ctx.toast("Arquivo baixado. Ele não é cifrado: guarde-o em local seguro.", { tone: "aviso" });
+    }
+
     const editoresAjuste: Array<{ desenhar(): void }> = [];
     const secaoAjuste = (titulo: string, lista: AjusteTela[], cfg: Omit<ConfigAjustes, "onChange">) => {
       const ed = Ajustes(lista, Object.assign({ onChange: ajustesMudaram }, cfg));
@@ -557,7 +596,8 @@
         h("h2", { class: T.secaoTitulo }, "Transações", contadorEl),
         listaEl),
       ...secoesDoPerfil,
-      h("section", { class: T.secaoResumo }, seloEl, resumoEl, avisoPix, copiarPix, imprimirBtn, pngBtn));
+      h("section", { class: T.secaoResumo }, seloEl, resumoEl, avisoPix, copiarPix, imprimirBtn, pngBtn,
+        h("div", { class: "tw:grid tw:grid-cols-2 tw:gap-2" }, csvBtn, xlsxBtn)));
 
     // área com rolagem própria: focável (Tab) e com nome, para rolar pelo teclado (WCAG 2.1.1)
     const preview = h("div", { class: T.previa, tabindex: "0", role: "region", "aria-label": "Prévia da fatura" }, h("div", { class: T.escala }, docEl));

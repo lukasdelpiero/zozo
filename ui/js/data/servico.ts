@@ -552,6 +552,14 @@
     out.direcao = out.sentido;
     if (debito) out.debito = true;
     out.moeda = atual ? moedaDe(atual) : moedaAtual();
+    // conta, categoria e perfil escolhidos agora precisam ser da moeda da transação (o que já estava gravado continua)
+    const daMoeda = (lista: Array<{ id: Id; moeda?: Moeda }>, id: Id | null | undefined, antes: Id | null | undefined) => {
+      const x = id && id !== antes ? lista.find((y) => y.id === id) : null;
+      if (x && moedaDe(x) !== out.moeda) throw erro("CURRENCY_MISMATCH");
+    };
+    daMoeda(doc.contas, out.contaId, atual && atual.contaId);
+    daMoeda(doc.categorias, out.categoriaId, atual && atual.categoriaId);
+    daMoeda(doc.perfis, out.perfilId, atual && atual.perfilId);
     // Parcelamento pelo total: mantém o valor das parcelas seguintes enquanto o valor desta não mudar
     if (atual && out.recorrencia === "parcelada" && atual.valorParcela && r2(atual.valor) === out.valor) {
       out.valorParcela = atual.valorParcela;
@@ -1056,6 +1064,13 @@
         lancamentos: doCiclo.map((l, i) => Object.assign(enriquecer(l), { naFatura: efeitos[i] })).sort(ordem),
       };
     },
+    /** Faturas FECHADAS do cartão que ainda têm valor a pagar (a mais antiga primeiro) e a dívida do ciclo aberto. */
+    [A.getImpactoExclusao]: (d) => ({ marca: impactoExclusao(d.tipo, d.id) }),
+    [A.getFaturasAPagar]: (d) => {
+      const c = doc.contas.find((x) => x.id === d.id && x.tipo === "cartao");
+      if (!c) throw erro("LOAD_FAILED");
+      return faturasAPagar(c);
+    },
     /**
      * Categoria provável de cada descrição, pelo histórico da própria pessoa (nada sai do navegador): a mesma
      * descrição vale mais; palavras em comum valem um pouco. Na ordem pedida; sem sugestão = categoriaId null.
@@ -1206,6 +1221,65 @@
     const f = Number(cicloDoCartao(c, mes).fechamento), fa = Number(cicloDoCartao(c, somarMes(mes, -1)).fechamento);
     if (!(f >= 1 && fa >= 1)) return null;
     return { inicio: diaSeguinte(dataNoMes(somarMes(mes, -1), fa)), fim: diaSeguinte(dataNoMes(mes, f)) };
+  }
+  /**
+   * Faturas fechadas do cartão ainda não pagas. Os pagamentos não apontam para uma fatura: abatem a dívida da mais
+   * antiga para a mais nova. Então a dívida das faturas fechadas (a dívida de agora menos o que o ciclo aberto somou)
+   * fica com as faturas mais novas, até o total de cada uma; o que sobrar além de 12 ciclos (ou do saldo informado à
+   * mão ao criar o cartão) vira "Saldo anterior" (mes null). aberta = o que o ciclo em aberto já somou até hoje.
+   */
+  /**
+   * Marca do que uma exclusão alcança: o item e tudo o que muda junto (transações ligadas; no perfil, as faturas).
+   * Quem mostrou o impacto antes (o cartão do Zo) manda a marca em "esperado"; se algo mudou até a gravação
+   * (transação nova na conta, ajuste de fatura, orçamento), nada é apagado (STALE_PROPOSAL). Lê o documento inteiro.
+   */
+  function impactoExclusao(tipo: unknown, id: unknown): string {
+    const campo = tipo === "conta" ? "contaId" : tipo === "categoria" ? "categoriaId" : tipo === "perfil" ? "perfilId" : null;
+    if (!campo || typeof id !== "string") throw erro("OPERATION_FAILED");
+    const lista: Array<{ id: Id }> = tipo === "conta" ? doc.contas : tipo === "categoria" ? doc.categorias : doc.perfis;
+    const item = lista.find((x) => x.id === id);
+    // conta sem o histórico de saldos (o saldo do dia é anotado sozinho); o resto do registro inteiro
+    const alvo = item && tipo === "conta" ? Object.assign({}, item, { historico: undefined }) : item || null;
+    const ligados = doc.lancamentos.filter((l) => l[campo] === id).sort((a, b) => a.id.localeCompare(b.id))
+      .map((l) => [l.id, l.data, l.descricao, l.valor, l.tipo, l.contaId || null, l.categoriaId || null, l.perfilId || null, l.faturaPerfil || null]);
+    const faturas = tipo === "perfil" ? Object.keys(doc.faturas).filter((k) => k.startsWith(id + "|")).sort().map((k) => [k, doc.faturas[k]]) : [];
+    return resumo(JSON.stringify([tipo, alvo, ligados, faturas]));
+  }
+  function conferirImpacto(tipo: string, d: Dados) {
+    if (d.esperado !== undefined && d.esperado !== impactoExclusao(tipo, d.id)) throw erro("STALE_PROPOSAL");
+  }
+  /** Resumo curto de um texto (cyrb53: não é criptográfico; só diz se mudou) */
+  function resumo(t: string): string {
+    let h1 = 0xdeadbeef, h2 = 0x41c6ce57;
+    for (let i = 0; i < t.length; i += 1) { const c = t.charCodeAt(i); h1 = Math.imul(h1 ^ c, 2654435761); h2 = Math.imul(h2 ^ c, 1597334677); }
+    h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+    h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+    return (h2 >>> 0).toString(16).padStart(8, "0") + (h1 >>> 0).toString(16).padStart(8, "0") + ":" + t.length;
+  }
+  function faturasAPagar(c: Conta): RespostasLeitura["getFaturasAPagar"] {
+    const hoje = hojeIso();
+    const faixaDe = (mes: string) => faixaDoCartao(c, mes) || { inicio: mes + "-01", fim: somarMes(mes, 1) + "-01" };
+    let mes = mesAtual();
+    if (hoje >= faixaDe(mes).fim) mes = somarMes(mes, 1);
+    else if (hoje < faixaDe(mes).inicio) mes = somarMes(mes, -1);
+    const doCartao = doc.lancamentos.filter((l) => l.contaId === c.id && !l.valorInvalido && l.data <= hoje && !pagamentoDoCartao(l, c));
+    const somaNa = (f: { inicio: string; fim: string }) => r2(doCartao.reduce((s, l) => (l.data >= f.inicio && l.data < f.fim ? s + efeitoNoSaldo(l, c, hoje) : s), 0));
+    const total = r2(saldoAtual(c));
+    const aberta = Math.max(0, somaNa(faixaDe(mes)));
+    let resto = r2(Math.max(0, Math.min(total, total - somaNa(faixaDe(mes)))));
+    const faturas: Array<{ mes: string | null; inicio: string | null; fechamento: string | null; vencimento: string | null; total: number; aPagar: number }> = [];
+    for (let i = 1; i <= 12 && resto > 0; i += 1) {
+      const m = somarMes(mes, -i), f = faixaDe(m), gasto = somaNa(f);
+      if (!(gasto > 0)) continue;
+      const aPagar = r2(Math.min(gasto, resto));
+      resto = r2(resto - aPagar);
+      const venc = Number(cicloDoCartao(c, m).vencimento), fech = diaAnterior(f.fim);
+      // vencimento depois do fechamento: no mesmo mês ou no seguinte
+      const vencimento = venc >= 1 ? (dataNoMes(m, venc) > fech ? dataNoMes(m, venc) : dataNoMes(somarMes(m, 1), venc)) : null;
+      faturas.unshift({ mes: m, inicio: f.inicio, fechamento: fech, vencimento, total: gasto, aPagar });
+    }
+    if (resto > 0) faturas.unshift({ mes: null, inicio: null, fechamento: null, vencimento: null, total: resto, aPagar: resto });
+    return { total, aberta, fechadas: r2(faturas.reduce((s, f) => s + f.aPagar, 0)), faturas };
   }
   // pagamento do cartão gravado antes da marca pagamentoCartao (3.17 e anteriores): o texto que o "Pagar fatura" gerava
   const PAGAMENTO_ANTIGO = "Pagamento da fatura do cartão de crédito ";
@@ -1606,11 +1680,16 @@
       const chave = (l: { data: string; valor: number; descricao: string; tipo: string; sentido?: Sentido | null }) =>
         (ENTRADAS.includes(l.tipo) || (l.tipo === "interno" && l.sentido === "entrada") ? "e" : "s") + "|" + l.data + "|" + Math.round(l.valor * 100) + "|" + chaveDescricao(l.descricao);
       const existentes = new Map<string, number>(), origens = new Set<string>();
+      // sem o identificador (importadas antes do FITID, CSV ou digitadas): o mesmo movimento vindo agora com FITID
+      // é o mesmo lançamento, não um novo (um antigo para cada item; dois FITIDs diferentes com um antigo só: entra um)
+      const semOrigem = new Map<string, Lancamento[]>();
       doc.lancamentos.forEach((l) => {
         if (l.contaId !== conta.id) return;
         const k = chave(l); existentes.set(k, (existentes.get(k) || 0) + 1);
         if (l.origemId) origens.add(l.origemId);
+        else semOrigem.set(k, (semOrigem.get(k) || []).concat(l));
       });
+      const adotados: Array<[Lancamento, string]> = [];
       // tudo é conferido ANTES de gravar qualquer coisa: um item ruim recusa o arquivo inteiro
       const novos: Lancamento[] = [];
       let repetidos = 0;
@@ -1622,6 +1701,13 @@
         if (origemId) {
           if (origens.has(origemId)) { repetidos += 1; return; }
           origens.add(origemId);
+          const k = chave(l), antigos = semOrigem.get(k);
+          if (antigos && antigos.length) {
+            // o antigo passa a levar o FITID (a próxima importação reconhece por ele)
+            adotados.push([antigos.shift() as Lancamento, origemId]);
+            existentes.set(k, Math.max(0, (existentes.get(k) || 0) - 1));
+            repetidos += 1; return;
+          }
           l.origemId = origemId;
         } else {
           const k = chave(l), ja = existentes.get(k) || 0;
@@ -1629,6 +1715,7 @@
         }
         novos.push(l);
       });
+      adotados.forEach(([l, origemId]) => { l.origemId = origemId; });
       novos.forEach((l) => doc.lancamentos.push(l));
       return { importados: novos.length, repetidos };
     },
@@ -1644,6 +1731,13 @@
       if (!(saldoAtual(cartao) > 0)) throw erro("NO_INVOICE");
       if (centavos > Math.round(saldoAtual(cartao) * 100)) throw erro("PAYMENT_ABOVE_INVOICE");
       if (centavos > Math.round(saldoAtual(conta) * 100)) throw erro("INSUFFICIENT_FUNDS");
+      // fatura escolhida (opcional): só uma fechada que ainda tem valor a pagar; o mês vai nas notas
+      let qual = "";
+      if (d.fatura !== undefined && d.fatura !== null) {
+        const escolhida = faturasAPagar(cartao).faturas.find((f) => (f.mes || "anterior") === d.fatura);
+        if (!escolhida) throw erro("INVOICE_NOT_FOUND");
+        qual = escolhida.mes ? " de " + ZoZo.format.mesAno(escolhida.mes + "-01").toLowerCase().replace(" ", " de ") : "";
+      }
       const comPerfis = avancado() && doc.perfis.some((p) => !p.arquivado && moedaDe(p) === moedaDe(cartao));
       if (comPerfis && !d.perfilId) throw erro("PROFILE_REQUIRED");
       const perfilId = comPerfis ? perfilPermitido(d.perfilId, null) : null;
@@ -1656,7 +1750,7 @@
         doc.categorias.push(categoria);
       }
       const data = hojeIso();
-      const notas = "Pagamento da fatura do cartão de crédito " + cartao.nome
+      const notas = "Pagamento da fatura" + qual + " do cartão de crédito " + cartao.nome
         + (cartao.ultimos4Digitos ? " com 4 últimos dígitos " + cartao.ultimos4Digitos : "") + ".";
       // duas transações do tipo Fatura: a do pagante (conta e perfil escolhidos, aparece em Transações) e a do
       // cartão (abate a dívida, aparece só no painel do cartão). Nenhuma entra em gasto, orçamento ou cobrança de perfil.
@@ -1729,6 +1823,7 @@
     },
     [A.deleteConta]: (d) => {
       if (!doc.contas.some((c) => c.id === d.id)) throw erro("OPERATION_FAILED");
+      conferirImpacto("conta", d);
       doc.contas = doc.contas.filter((c) => c.id !== d.id);
       doc.lancamentos.forEach((l) => { if (l.contaId === d.id) l.contaId = null; });
       return { id: d.id };
@@ -1765,6 +1860,7 @@
     [A.deleteCategoria]: (d) => {
       const alvo = doc.categorias.find((c) => c.id === d.id);
       if (!alvo) throw erro("OPERATION_FAILED");
+      conferirImpacto("categoria", d);
       doc.categorias = doc.categorias.filter((c) => c.id !== d.id);
       const temLancamentos = doc.lancamentos.some((l) => l.categoriaId === d.id);
       let outros = doc.categorias.find((c) => c.nome.toLowerCase() === "outros" && moedaDe(c) === moedaDe(alvo));
@@ -1849,6 +1945,7 @@
     [A.deletePerfil]: (d) => {
       exigir(avancado());
       if (!doc.perfis.some((p) => p.id === d.id)) throw erro("OPERATION_FAILED");
+      conferirImpacto("perfil", d);
       doc.perfis = doc.perfis.filter((p) => p.id !== d.id);
       doc.lancamentos.forEach((l) => { if (l.perfilId === d.id) { l.perfilId = null; delete l.faturaPerfil; } });
       Object.keys(doc.faturas).forEach((k) => { if (k.startsWith(d.id + "|")) delete doc.faturas[k]; });
@@ -2018,7 +2115,7 @@
       if (ehEscrita(action)) return clone(ESCRITAS[action](d));
       if (ehLeitura(action) && action !== A.abrirMarco && action !== A.fecharMarco && action !== A.descartarMarcos) {
         sincronizarSaldos();                                      // a leitura no meio do lote vê o efeito das etapas anteriores
-        return action === A.getConfig || action === A.getLancamentosOutrasMoedas ? clone(LEITURAS[action](d)) : lerNaMoeda(action, d);
+        return action === A.getConfig || action === A.getLancamentosOutrasMoedas || action === A.getImpactoExclusao ? clone(LEITURAS[action](d)) : lerNaMoeda(action, d);
       }
       throw erro("OPERATION_FAILED");
     };
@@ -2029,7 +2126,7 @@
     const d = (data && typeof data === "object" ? data : {}) as Dados;
     if (ehLeitura(action)) {
       // getConfig e a lista para transferir entre moedas enxergam o documento inteiro; o resto, só a moeda escolhida
-      const inteiro = action === A.getConfig || action === A.getLancamentosOutrasMoedas
+      const inteiro = action === A.getConfig || action === A.getLancamentosOutrasMoedas || action === A.getImpactoExclusao
         || action === A.abrirMarco || action === A.fecharMarco || action === A.descartarMarcos;     // a lixeira copia o documento inteiro
       return aplicadas.then(() => garantirCarregado()).then(() => (inteiro ? clone(LEITURAS[action](d)) : lerNaMoeda(action, d))).catch((e) => { throw amigavel(e); });
     }

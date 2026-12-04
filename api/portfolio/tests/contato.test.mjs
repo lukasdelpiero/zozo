@@ -112,7 +112,27 @@ test("limite por IP e limite geral", async () => {
     assert.equal(r.status, 429);
     assert.equal(r.headers.get("Retry-After"), "60");
   }
+  assert.ok(!enviou());
+});
+
+test("IP bloqueado e pedido inválido não gastam a cota geral (auditoria 03/12, F03)", async () => {
+  let gastos = 0;
+  const geral = { limit: async () => { gastos += 1; return { success: true }; } };
+  // IP bloqueado: para antes de tudo, sem tocar na cota geral nem no CAPTCHA
+  assert.equal((await contato(pedido(), ambiente({ LIMITE_IP: limite(false), LIMITE_GERAL: geral }))).status, 429);
   assert.equal(chamadas.length, 0);
+  // corpo vazio, campos errados e CAPTCHA recusado: 400 sem gastar a cota
+  assert.equal((await contato(pedido({}), ambiente({ LIMITE_GERAL: geral }))).status, 400);
+  assert.equal((await contato(pedido({ ...VALIDO, email: "x" }), ambiente({ LIMITE_GERAL: geral }))).status, 400);
+  captcha = { success: false };
+  assert.equal((await contato(pedido(), ambiente({ LIMITE_GERAL: geral }))).status, 400);
+  // robô no campo escondido: não envia nem gasta
+  captcha = { success: true, action: "contato", hostname: "usezozo.com.br" };
+  assert.equal((await contato(pedido({ ...VALIDO, site: "http://spam" }), ambiente({ LIMITE_GERAL: geral }))).status, 200);
+  assert.equal(gastos, 0);
+  // só o envio válido gasta
+  assert.equal((await contato(pedido(), ambiente({ LIMITE_GERAL: geral }))).status, 200);
+  assert.equal(gastos, 1);
 });
 
 /* ---------------- campos ---------------- */

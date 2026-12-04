@@ -156,6 +156,10 @@ declare global {
     getConfig: RespostaConfig;
     getContaHistorico: { conta: ContaTela; diferenca: number; serie: Array<{ data: string; valor: number }> };
     getExtratoConta: ExtratoConta;
+    /** faturas fechadas com valor a pagar (mes null = saldo de antes dos ciclos conhecidos); aberta = ciclo atual até hoje */
+    getImpactoExclusao: { marca: string };
+    getFaturasAPagar: { total: number; aberta: number; fechadas: number;
+      faturas: Array<{ mes: string | null; inicio: string | null; fechamento: string | null; vencimento: string | null; total: number; aPagar: number }> };
     getCategoriaSerie: { meses: Array<{ mes: string; gasto: number }>; reservado: number };
     sugerirCategorias: { sugestoes: Array<{ categoriaId: Id | null; nome: string | null; alternativas: Array<{ categoriaId: Id; nome: string; pontos: number }> }> };
     getSerieRecorrencia: { pontos: Array<{ mes: string; data: string; valor: number; pago: boolean; futuro: boolean }>; lancamentos: LancamentoTela[] };
@@ -221,7 +225,8 @@ declare global {
     loadUserData: { documento: unknown; aviso: string | null; somenteLeitura?: boolean };
     saveUserData: { salvo: boolean };
     /** recuperacaoPendente: a senha mudou, mas a cópia nova da chave não foi guardada (Configurações › Segurança repara) */
-    changePassword: { alterada: boolean; recuperacaoPendente?: boolean };
+    /** descartadas: cópias antigas do histórico que já não abriam e saíram com a troca (a tela avisa quantas) */
+    changePassword: { alterada: boolean; recuperacaoPendente?: boolean; descartadas?: number };
     updateUser: RespostaSessao;
     wipeUserData: { apagado: boolean };
     deleteUser: { excluido: boolean };

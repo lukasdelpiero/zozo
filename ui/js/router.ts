@@ -81,6 +81,7 @@
       topbar.setPage(page.titulo, page.topbar ? page.topbar(ctx) : [], page.prefixo ? page.prefixo(ctx) : null);
     }
 
+    let navegacoes = 0;
     function navigate(id: string, opts?: OpcoesNavegar) {
       const o = opts || {};
       const alvo = Object.hasOwn(ZoZo.pages, id) ? ZoZo.pages[id] : undefined;
@@ -108,8 +109,11 @@
       refreshTopbar();
       if (mudou) mainEl.scrollTop = 0;
       render(ZoZo.store.get());
+      // a seleção vale só para ESTA navegação: saiu e voltou à mesma página antes de carregar, a seleção antiga
+      // não abre o painel na visita nova (auditoria de UI de 03/12, D03)
+      const minha = ++navegacoes;
       Promise.resolve(alvo.carregar(ctx, !!o.force)).then(() => {
-        if (o.select && page === alvo && alvo.selecionar) alvo.selecionar(o.select, ctx);
+        if (o.select && minha === navegacoes && page === alvo && alvo.selecionar) alvo.selecionar(o.select, ctx);
       }).catch(() => { /* erro já refletido no estado */ });
     }
 
