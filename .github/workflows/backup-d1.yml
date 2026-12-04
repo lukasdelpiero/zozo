@@ -7,10 +7,12 @@
 #   CLOUDFLARE_API_TOKEN   token da conta (Account API tokens) com só "D1 Write" (o export do D1 exige escrita)
 #   CLOUDFLARE_ACCOUNT_ID  id da conta
 #   BACKUP_AGE_RECIPIENT   chave pública do age (age1…)
-# Opcional — cópia também numa nuvem sua (Google Drive, Dropbox, Backblaze B2, OneDrive…), pelo rclone:
+# Obrigatório — destino do backup numa nuvem sua (Google Drive, Dropbox, Backblaze B2, OneDrive…), pelo rclone:
 #   RCLONE_CONFIG          conteúdo do rclone.conf com UM remoto (gerado no seu computador: rclone config)
 #   RCLONE_DESTINO         remoto:pasta, ex.: gdrive:ZoZo-backups
-# O que vai para a nuvem é o mesmo .sql.age (cifrado): sem a chave PRIVADA do age, ninguém abre.
+# O que vai para a nuvem é o .sql.age (cifrado): sem a chave PRIVADA do age, ninguém abre.
+# Nada vai como artifact do GitHub: o repositório é público e qualquer conta logada baixaria os artifacts por 30 dias
+# (mesmo cifrado, é o banco inteiro). Sem o rclone configurado, o backup FALHA e o GitHub avisa por e-mail.
 # Passo a passo: docs/RESTAURACAO.md, seção 0.
 name: Backup do banco (D1)
 
@@ -32,8 +34,6 @@ jobs:
   backup:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
-    env:
-      TEM_NUVEM: ${{ secrets.RCLONE_CONFIG != '' && 'sim' || 'nao' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7.0.1
         with:
@@ -44,9 +44,14 @@ jobs:
           TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CONTA: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           DESTINO: ${{ secrets.BACKUP_AGE_RECIPIENT }}
+          RCLONE_CONF: ${{ secrets.RCLONE_CONFIG }}
+          RCLONE_DEST: ${{ secrets.RCLONE_DESTINO }}
         run: |
           [ -n "$TOKEN" ] && [ -n "$CONTA" ] || { echo "::error::Faltam CLOUDFLARE_API_TOKEN / CLOUDFLARE_ACCOUNT_ID"; exit 1; }
           case "$DESTINO" in age1*) ;; *) echo "::error::BACKUP_AGE_RECIPIENT não é uma chave pública do age"; exit 1;; esac
+          # sem destino privado não há backup: o arquivo nunca sobe como artifact (repositório público)
+          [ -n "$RCLONE_CONF" ] || { echo "::error::Falta RCLONE_CONFIG (destino privado do backup). Veja docs/RESTAURACAO.md, seção 0"; exit 1; }
+          case "$RCLONE_DEST" in *:*) ;; *) echo "::error::RCLONE_DESTINO precisa ser remoto:pasta (ex.: gdrive:ZoZo-backups)"; exit 1;; esac
 
       - name: Instalar age
         run: sudo apt-get update -qq && sudo apt-get install -y -qq age
@@ -63,7 +68,7 @@ jobs:
           umask 077
           dia=$(date -u +%Y-%m-%d)
           plano="$RUNNER_TEMP/zozo-$dia.sql"
-          npx --yes wrangler@4.148.0 d1 export zozo --remote --output "$plano"
+          npx --yes wrangler@4.171.0 d1 export zozo --remote --output "$plano"
           # mesma conferência do procedimento manual (só contagens; não imprime e-mails nem conteúdo)
           python3 -I dev/conferir_backup.py "$plano" "$RUNNER_TEMP/conferencia.db"
           mkdir -p "$RUNNER_TEMP/saida"
@@ -71,8 +76,7 @@ jobs:
           shred -u "$plano" "$RUNNER_TEMP/conferencia.db"
           ls -l "$RUNNER_TEMP/saida"
 
-      - name: Copiar para a nuvem (opcional, rclone)
-        if: env.TEM_NUVEM == 'sim'
+      - name: Copiar para a nuvem (rclone)
         env:
           CONF: ${{ secrets.RCLONE_CONFIG }}
           DESTINO: ${{ secrets.RCLONE_DESTINO }}
@@ -92,11 +96,4 @@ jobs:
           # na nuvem ficam 90 dias de backups (só os arquivos zozo-*.sql.age)
           bin/rclone --config rclone.conf delete "$DESTINO" --min-age 90d --include "zozo-*.sql.age"
           bin/rclone --config rclone.conf lsl "$DESTINO" --include "zozo-*.sql.age" | tail -n 3
-
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9   # v7.0.2
-        with:
-          name: zozo-backup-${{ github.run_id }}
-          path: ${{ runner.temp }}/saida/*.sql.age
-          retention-days: 30
-          if-no-files-found: error
-          compression-level: 0     # já cifrado: não comprime
+          shred -u saida/*.sql.age
