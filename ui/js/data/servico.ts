@@ -47,6 +47,19 @@
   const PASSIVOS: readonly string[] = ["cartao", "emprestimo"];
   /** Contas de onde sai o pagamento da fatura (investimento, empréstimo e cartão não) */
   const CONTAS_PAGAMENTO: readonly string[] = ["corrente", "poupanca", "outros"];
+  // Conta de cada tipo de transação: despesa e estorno num cartão; receita e débito numa conta de dinheiro; transferência
+  // em qualquer uma. Vale ao criar e ao trocar o tipo ou a conta (o que já estava gravado continua como está)
+  const CONTAS_DINHEIRO: readonly string[] = ["corrente", "poupanca", "investimento", "outros"];
+  const CONTAS_POR_TIPO: Readonly<Record<string, { tipos: readonly string[]; codigo: string }>> = {
+    regular: { tipos: ["cartao"], codigo: "EXPENSE_ACCOUNT" }, estorno: { tipos: ["cartao"], codigo: "EXPENSE_ACCOUNT" },
+    receita: { tipos: CONTAS_DINHEIRO, codigo: "INCOME_ACCOUNT" }, debito: { tipos: CONTAS_DINHEIRO, codigo: "DEBIT_ACCOUNT" },
+  };
+  /** A conta serve para o tipo? Sem conta passa (débito exige conta à parte) */
+  function conferirContaDoTipo(tipo: string, contaId: Id | null | undefined) {
+    const regra = CONTAS_POR_TIPO[tipo];
+    const conta = contaId ? doc.contas.find((c) => c.id === contaId) : null;
+    if (regra && conta && !regra.tipos.includes(conta.tipo)) throw erro(regra.codigo);
+  }
   // Recorrência: só despesa e débito (e o que já foi recorrente, de série desfeita). As ocorrências contam como gasto.
   const TIPOS_RECORRIVEIS: readonly string[] = ["regular", "debito", "recorrente"];
   // Tipos que ENTRAM na conta (o resto sai; transferência pelo sentido)
@@ -241,6 +254,32 @@
     return carregando;
   }
 
+  /** Divide um lançamento (já conferido em dividirLancamento): a base vira a 1ª parte, as outras partes da divisão
+   *  antiga saem e as novas entram. Devolve as partes na ordem (a base primeiro). */
+  function dividirLado(base: Lancamento, membros: Lancamento[], partes: Dados[], centavos: number[], total: number, grupo: Id, recorrente: boolean): Lancamento[] {
+    if (recorrente) {
+      // as parcelas futuras automáticas das séries atuais saem e são refeitas por parte, com o novo valor
+      membros.forEach((m) => { if (ehOrigem(m)) { removerParcelasFuturas(m.id); if (m !== base) desligarSerie(m.id); } });
+    }
+    membros.forEach((m) => { if (m !== base) reverterEfeito(m); });
+    doc.lancamentos = doc.lancamentos.filter((l) => l === base || !membros.includes(l));
+    const feitas: Lancamento[] = [];
+    partes.forEach((p: Dados, i: number) => {
+      const alvo = i === 0 ? base : Object.assign({}, base, { id: novoId("l") });
+      if (i > 0) { delete alvo.efeito; if (recorrente) alvo.serieId = null; }
+      delete alvo.valorParcela; delete alvo.valorTotal;
+      Object.assign(alvo, {
+        descricao: texto(p.descricao, NOME()) || base.descricao, valor: centavos[i] / 100, data: base.data,
+        categoriaId: p.categoriaId, perfilId: p.perfilId,
+        divisao: partes.length > 1 ? { id: grupo, total: r2(total), partes: partes.length } : null,
+      });
+      if (i > 0) doc.lancamentos.push(alvo);
+      feitas.push(alvo);
+    });
+    if (partes.length === 1) delete base.divisao;
+    return feitas;
+  }
+
   /** Depois de excluir/editar uma parte, o grupo da divisão é recalculado (total e quantidade) */
   function ajustarDivisao(grupo: Id) {
     const membros = doc.lancamentos.filter((l) => l.divisao && l.divisao.id === grupo);
@@ -305,7 +344,7 @@
      ao trocar de conta, na nova conversa e por inatividade: LGPD). Desfazer aplica o inverso só do que aquela gravação
      mudou, e só onde o dado continua como ela deixou: o que foi mexido depois fica como está e conta como conflito.
      Saldo: segue pelas anotações de efeito (reverter o atual; sincronizarSaldos aplica o antigo), nunca copiando o saldo. */
-  type Marco = { antes: Documento; depois: Documento | null };
+  type Marco = { antes: Documento; depois: Documento | null; noLote?: boolean };
   const marcos = new Map<string, Marco>();
   const MAX_MARCOS = 30;
   const MAX_MARCOS_GRANDE = 10;
@@ -381,6 +420,21 @@
       if (igual(doc.config, m.depois.config)) { doc.config = clone(m.antes.config); feitas += 1; } else conflitos += 1;
     }
     return { desfeitas: feitas, conflitos };
+  }
+  /**
+   * Marco aberto e fechado DENTRO de um lote (a gravação do Zo): as cópias de antes e depois saem da mesma vez na fila,
+   * então o que outra tela gravou entre abrir e fechar não entra no "Desfazer" (D15-01). O id vem do abrirMarco de fora,
+   * que reserva o marco; o fecharMarco de fora, depois, só confirma.
+   */
+  function marcoNoLote(action: string, d: Dados) {
+    const id = String(d.marco || "");
+    if (!id) throw erro("OPERATION_FAILED");
+    sincronizarSaldos();                                  // as cópias com os saldos já conciliados, como fora do lote
+    if (action === A.abrirMarco) { marcos.set(id, { antes: clone(doc), depois: null, noLote: true }); return { marco: id }; }
+    const m = marcos.get(id);
+    if (!m || !m.noLote || m.depois) throw erro("OPERATION_FAILED");
+    m.depois = clone(doc);
+    return { fechado: true };
   }
   const gravando = () => pendentes > 0;
   /** Outro dispositivo gravou: esquece o documento (a próxima leitura baixa a versão nova). Nunca com gravação pendente. */
@@ -479,12 +533,15 @@
     const cat = doc.categorias.find((c) => c.id === l.categoriaId);
     const perfil = avancado() ? doc.perfis.find((p) => p.id === l.perfilId) : null;   // sem o recurso: o perfil não aparece
     const par = l.pagamento ? parDoPagamento(l) : null;
+    const parTr = l.transferencia ? parDaTransferencia(l) : null;
     return Object.assign({}, l, {
       nomeConta: conta ? conta.nome : "",
       ultimos4Digitos: conta ? conta.ultimos4Digitos || "" : "",
       categoria: cat ? { nome: cat.nome, icone: cat.icone, cor: cat.cor } : null,
       perfil: perfil ? { nome: perfil.nome, cor: perfil.cor } : null,
       parFatura: par ? par.id : null,
+      parTransferencia: parTr ? parTr.id : null,
+      contaPar: parTr ? parTr.contaId || null : par ? par.contaId || null : null,
     });
   }
   /* Pagamento de fatura (tipo "fatura"): duas transações com o mesmo pagamento.grupo. A do pagante (conta e perfil
@@ -494,10 +551,36 @@
     const g = l.pagamento && l.pagamento.grupo;
     return g ? doc.lancamentos.find((x) => x.id !== l.id && !!x.pagamento && x.pagamento.grupo === g) || null : null;
   }
-  /** ids escolhidos + o outro lado de cada pagamento de fatura (excluir um lado exclui os dois) */
+  /* Transferência entre contas cadastradas: duas transações do tipo "interno" com o mesmo transferencia.grupo, a
+     saída na conta de origem e a entrada na de destino. Dividida, cada parte de um lado tem a sua gêmea do outro
+     (mesmo "parte"). Editar um lado muda o outro (nome, valor, data, perfil, categoria e observação; cada lado fica
+     com a sua conta e o seu sentido), excluir um lado exclui os dois, e o tipo não muda. */
+  function parDaTransferencia(l: Lancamento): Lancamento | null {
+    const t = l.transferencia;
+    if (!t) return null;
+    return doc.lancamentos.find((x) => x !== l && !!x.transferencia && x.transferencia.grupo === t.grupo
+      && x.transferencia.lado !== t.lado && x.transferencia.parte === t.parte) || null;
+  }
+  /** O outro lado recebe o que é comum às duas transações (as partes de uma divisão têm sempre a mesma data) */
+  function espelharTransferencia(l: Lancamento) {
+    const par = parDaTransferencia(l);
+    if (!par) return;
+    Object.assign(par, { descricao: l.descricao, valor: l.valor, data: l.data, competencia: l.competencia, perfilId: l.perfilId || null,
+      categoriaId: l.categoriaId || null, notas: l.notas || "" });
+    const g = par.divisao && par.divisao.id;
+    if (g) {
+      doc.lancamentos.forEach((x) => { if (x.divisao && x.divisao.id === g) { x.data = l.data; x.competencia = l.competencia; } });
+      ajustarDivisao(g);
+    }
+  }
+  /** ids escolhidos + o outro lado de cada pagamento de fatura e de cada transferência entre contas (excluir um lado exclui os dois) */
   function comOsPares(ids: Iterable<Id>): Set<Id> {
     const todos = new Set(ids);
-    doc.lancamentos.forEach((l) => { if (todos.has(l.id) && l.pagamento) { const p = parDoPagamento(l); if (p) todos.add(p.id); } });
+    doc.lancamentos.forEach((l) => {
+      if (!todos.has(l.id)) return;
+      const p = l.pagamento ? parDoPagamento(l) : l.transferencia ? parDaTransferencia(l) : null;
+      if (p) todos.add(p.id);
+    });
     return todos;
   }
   function getLancamentos(): RespostaLancamentos {
@@ -527,6 +610,8 @@
       const conta = doc.contas.find((c) => c.id === contaId);
       if (!conta || conta.tipo === "cartao") throw erro("DEBIT_ACCOUNT");
     }
+    // a transferência entre contas não muda de tipo (TRANSFER_LOCKED, conferido por quem edita)
+    if ((!atual || atual.tipo !== tipo || (atual.contaId || null) !== contaId) && !(atual && atual.transferencia)) conferirContaDoTipo(tipo, contaId);
     const out: Omit<Lancamento, "id"> = {
       data, descricao, valor: r2(valor), tipo,
       contaId,
@@ -670,7 +755,7 @@
   function converterPagamentosAntigos() {
     const marcado = (l: Lancamento) => !!l.pagamentoCartao || (l.descricao === "Pagamento fatura" && String(l.notas || "").startsWith(PAGAMENTO_ANTIGO));
     const tipoDaConta = (l: Lancamento) => { const c = doc.contas.find((x) => x.id === l.contaId); return c ? c.tipo : ""; };
-    const livre = (l: Lancamento) => !l.pagamento && !l.divisao && !l.serieId && !l.valorInvalido && marcado(l);
+    const livre = (l: Lancamento) => !l.pagamento && !l.transferencia && !l.divisao && !l.serieId && !l.valorInvalido && marcado(l);
     const doCartao = doc.lancamentos.filter((l) => l.tipo === "receita" && tipoDaConta(l) === "cartao" && livre(l));
     const usados = new Set<Id>();
     let n = 0;
@@ -986,7 +1071,8 @@
     /** ...e depois dela (sem o "depois", não há o que desfazer) */
     [A.fecharMarco]: (d) => {
       const m = marcos.get(String(d.marco || ""));
-      if (!m || m.depois) throw erro("OPERATION_FAILED");
+      if (m && m.noLote && m.depois) return { fechado: true };      // já fechado dentro da gravação (marcoNoLote)
+      if (!m || m.depois || m.noLote) throw erro("OPERATION_FAILED");
       m.depois = clone(doc);
       return { fechado: true };
     },
@@ -1234,6 +1320,15 @@
    * (transação nova na conta, ajuste de fatura, orçamento), nada é apagado (STALE_PROPOSAL). Lê o documento inteiro.
    */
   function impactoExclusao(tipo: unknown, id: unknown): string {
+    if (tipo === "lancamento") {
+      // a transação e o que sai junto (o outro lado da transferência ou do pagamento de fatura), com conta e sentido (D15-02)
+      if (typeof id !== "string") throw erro("OPERATION_FAILED");
+      const ids = comOsPares([id]);
+      const saem = doc.lancamentos.filter((l) => ids.has(l.id)).sort((a, b) => a.id.localeCompare(b.id))
+        .map((l) => [l.id, l.data, l.descricao, l.valor, l.tipo, l.contaId || null, l.sentido || null, l.categoriaId || null, l.perfilId || null,
+          l.notas || "", l.recorrencia || null, l.serieId || null, l.divisao ? l.divisao.id : null]);
+      return resumo(JSON.stringify([tipo, saem]));
+    }
     const campo = tipo === "conta" ? "contaId" : tipo === "categoria" ? "categoriaId" : tipo === "perfil" ? "perfilId" : null;
     if (!campo || typeof id !== "string") throw erro("OPERATION_FAILED");
     const lista: Array<{ id: Id }> = tipo === "conta" ? doc.contas : tipo === "categoria" ? doc.categorias : doc.perfis;
@@ -1423,8 +1518,20 @@
     [A.createLancamento]: (d) => {
       const tipo = d.lancamento && d.lancamento.tipo === "recorrente" ? "recorrencia" : "lancamento";
       conferirLimiteDemo(tipo);
+      const entreContas = d.contaDestinoId !== undefined && d.contaDestinoId !== null;
+      if (entreContas && !(objeto(d.lancamento) && d.lancamento.tipo === "interno")) throw erro("TRANSFER_ACCOUNTS");
       const l = Object.assign({ id: novoId("l") }, lerLancamento(d.lancamento, null));
-      doc.lancamentos.push(l);
+      // Transferência entre contas cadastradas: sai da conta escolhida e entra na de destino (duas transações ligadas)
+      if (entreContas) {
+        const destino = doc.contas.find((c) => c.id === d.contaDestinoId);
+        if (l.tipo !== "interno" || !l.contaId || !destino || destino.id === l.contaId) throw erro("TRANSFER_ACCOUNTS");
+        if (moedaDe(destino) !== l.moeda) throw erro("CURRENCY_MISMATCH");
+        const grupo = novoId("t");
+        Object.assign(l, { sentido: "saida", direcao: "saida", transferencia: { grupo, lado: "saida", parte: 0 } });
+        const entrada: Lancamento = Object.assign({}, l, { id: novoId("l"), contaId: destino.id, sentido: "entrada", direcao: "entrada",
+          transferencia: { grupo, lado: "entrada", parte: 0 } });
+        doc.lancamentos.push(l, entrada);
+      } else doc.lancamentos.push(l);
       sincronizarParcelas();
       contarDemo(tipo);
       return { lancamento: enriquecer(l) };
@@ -1436,6 +1543,19 @@
       if (antigo.tipo === "fatura") return { lancamento: enriquecer(editarPagamentoFatura(antigo, objeto(d.lancamento) ? d.lancamento : {})) };
       const novo: Lancamento = Object.assign({ id: d.id }, lerLancamento(d.lancamento, antigo));
       if (antigo.origemId) novo.origemId = antigo.origemId;               // editar não faz a reimportação duplicar
+      const tr = antigo.transferencia;
+      if (tr) {
+        // transferência entre contas: continua transferência, no mesmo sentido; a conta nova não pode ser a do outro lado
+        if (novo.tipo !== "interno") throw erro("TRANSFER_LOCKED");
+        novo.sentido = antigo.sentido; novo.direcao = antigo.sentido;
+        novo.transferencia = tr;
+        if (novo.contaId !== antigo.contaId) {
+          const par = parDaTransferencia(antigo);
+          if (!novo.contaId || (par && par.contaId === novo.contaId)) throw erro("TRANSFER_ACCOUNTS");
+          // todas as partes do mesmo lado saem (ou entram) pela mesma conta
+          doc.lancamentos.forEach((x) => { if (x !== antigo && x.transferencia && x.transferencia.grupo === tr.grupo && x.transferencia.lado === tr.lado) x.contaId = novo.contaId; });
+        }
+      }
       const divisaoAntiga = antigo.divisao;
       if (divisaoAntiga) {
         novo.divisao = divisaoAntiga;
@@ -1453,18 +1573,22 @@
         sincronizarParcelas();
       }
       if (novo.divisao) ajustarDivisao(novo.divisao.id);
+      if (novo.transferencia) espelharTransferencia(novo);
       return { lancamento: enriquecer(novo) };
     },
     [A.deleteLancamento]: (d) => {
       const alvo = doc.lancamentos.find((l) => l.id === d.id);
       if (!alvo) throw erro("OPERATION_FAILED");
+      conferirImpacto("lancamento", d);                   // o cartão do Zo mostrou o alcance: mudou, nada sai
       // Excluir a origem: parcelas futuras automáticas saem; pagamentos já registrados ficam
       encerrarSerieDe(alvo);
       // pagamento de fatura: as duas transações saem juntas (e cada uma devolve o efeito no saldo)
+      // transferência entre contas: a saída e a entrada saem juntas
       const ids = comOsPares([alvo.id]);
-      doc.lancamentos.filter((l) => ids.has(l.id)).forEach(reverterEfeito);   // transação excluída devolve o efeito no saldo
+      const grupos = new Set<string>();
+      doc.lancamentos.filter((l) => ids.has(l.id)).forEach((l) => { reverterEfeito(l); if (l.divisao) grupos.add(l.divisao.id); });   // devolve o efeito no saldo
       doc.lancamentos = doc.lancamentos.filter((l) => !ids.has(l.id));
-      if (alvo.divisao) ajustarDivisao(alvo.divisao.id);
+      grupos.forEach(ajustarDivisao);
       return { id: d.id };
     },
 
@@ -1533,6 +1657,7 @@
       const l = doc.lancamentos.find((x) => x.id === d.id);
       const o = doc.lancamentos.find((x) => x.id === d.serieId && ehOrigem(x));
       if (!l || !o || l.id === o.id || ehOrigem(l) || l.tipo === "fatura") throw erro("OPERATION_FAILED");
+      if (l.transferencia) throw erro("TRANSFER_LOCKED");                   // transferência entre contas continua transferência
       if (l.divisao) throw erro("SPLIT_INVALID");                           // parte de divisão não entra em recorrência
       const mes = mesDe(l.data);
       Object.assign(l, { tipo: "recorrente", recorrencia: o.recorrencia, serieId: o.id, competencia: mes, ocorrencia: l.data, sentido: null,
@@ -1552,7 +1677,8 @@
      * Dividir lançamento entre perfis (ex.: conta rachada paga com um único cartão).
      * Cada parte vira um lançamento com o mesmo grupo de divisão. Validações (repetidas aqui
      * mesmo que a interface já valide): mesma data, soma igual ao valor original (centavo a
-     * centavo), categoria e perfil em todas, sem perfil repetido. Recorrentes não podem.
+     * centavo), categoria e perfil em todas. O perfil pode repetir com outra categoria (a mesma
+     * pessoa dividindo a compra entre categorias), mas não o mesmo par perfil + categoria.
      * Uma única parte desfaz a divisão.
      */
     [A.dividirLancamento]: (d) => {
@@ -1571,29 +1697,23 @@
       if (centavos.some((c) => !(c > 0))) throw erro("SPLIT_INVALID");
       if (centavos.reduce((s, c) => s + c, 0) !== Math.round(total * 100)) throw erro("SPLIT_INVALID");
       if (partes.some((p: Dados) => p.data !== base.data)) throw erro("SPLIT_INVALID");
-      const perfis: unknown[] = partes.map((p: Dados) => p.perfilId);
-      if (perfis.some((id) => !id || !doc.perfis.some((x) => x.id === id)) || new Set(perfis).size !== perfis.length) throw erro("SPLIT_INVALID");
+      if (partes.some((p: Dados) => !p.perfilId || !doc.perfis.some((x) => x.id === p.perfilId))) throw erro("SPLIT_INVALID");
       if (partes.some((p: Dados) => !p.categoriaId || !doc.categorias.some((c) => c.id === p.categoriaId))) throw erro("SPLIT_INVALID");
+      // mesmo perfil só com categorias diferentes (o par perfil + categoria não repete)
+      if (new Set(partes.map((p: Dados) => p.perfilId + "|" + p.categoriaId)).size !== partes.length) throw erro("SPLIT_INVALID");
 
+      // Transferência entre contas: os dois lados são divididos do mesmo jeito, e cada parte fica com a sua gêmea
+      const par = base.transferencia ? parDaTransferencia(base) : null;
+      if (base.transferencia && (!par || recorrente || Math.round((par.divisao ? par.divisao.total : par.valor) * 100) !== Math.round(total * 100))) throw erro("SPLIT_INVALID");
       const grupo = (base.divisao && base.divisao.id) || novoId("d");
-      if (recorrente) {
-        // as parcelas futuras automáticas das séries atuais saem e são refeitas por parte, com o novo valor
-        membros.forEach((m) => { if (ehOrigem(m)) { removerParcelasFuturas(m.id); if (m !== base) desligarSerie(m.id); } });
+      const feitas = dividirLado(base, membros, partes, centavos, total, grupo, recorrente);
+      if (par && base.transferencia) {
+        const membrosPar = par.divisao ? doc.lancamentos.filter((l) => l.divisao && par.divisao && l.divisao.id === par.divisao.id) : [par];
+        const feitasPar = dividirLado(par, membrosPar, partes, centavos, total, (par.divisao && par.divisao.id) || novoId("d"), false);
+        const t = base.transferencia, tp = par.transferencia as NonNullable<Lancamento["transferencia"]>;
+        feitas.forEach((l, i) => { l.transferencia = { grupo: t.grupo, lado: t.lado, parte: i }; });
+        feitasPar.forEach((l, i) => { l.transferencia = { grupo: tp.grupo, lado: tp.lado, parte: i }; });
       }
-      membros.forEach((m) => { if (m !== base) reverterEfeito(m); });
-      doc.lancamentos = doc.lancamentos.filter((l) => l === base || !membros.includes(l));
-      partes.forEach((p: Dados, i: number) => {
-        const alvo = i === 0 ? base : Object.assign({}, base, { id: novoId("l") });
-        if (i > 0) { delete alvo.efeito; if (recorrente) alvo.serieId = null; }
-        delete alvo.valorParcela; delete alvo.valorTotal;
-        Object.assign(alvo, {
-          descricao: texto(p.descricao, NOME()) || base.descricao, valor: centavos[i] / 100, data: base.data,
-          categoriaId: p.categoriaId, perfilId: p.perfilId,
-          divisao: partes.length > 1 ? { id: grupo, total: r2(total), partes: partes.length } : null,
-        });
-        if (i > 0) doc.lancamentos.push(alvo);
-      });
-      if (partes.length === 1) delete base.divisao;
       if (recorrente) sincronizarParcelas();
       return { id: base.id, grupo };
     },
@@ -1966,6 +2086,9 @@
       if (tipo === "debito" && doc.lancamentos.some((l) => ids.includes(l.id) && !doc.contas.some((c) => c.id === l.contaId && c.tipo !== "cartao"))) throw erro("DEBIT_ACCOUNT");
       // pagamento de fatura não muda de tipo; o lado do cartão não recebe perfil nem categoria
       if (tipo && doc.lancamentos.some((l) => ids.includes(l.id) && l.tipo === "fatura")) throw erro("PAYMENT_TYPE_LOCKED");
+      if (tipo && doc.lancamentos.some((l) => ids.includes(l.id) && l.transferencia)) throw erro("TRANSFER_LOCKED");
+      // o tipo novo precisa servir para a conta de cada uma (despesa e estorno: cartão; receita e débito: conta de dinheiro)
+      if (tipo) doc.lancamentos.forEach((l) => { if (ids.includes(l.id) && l.tipo !== tipo) conferirContaDoTipo(tipo, l.contaId); });
       let n = 0;
       doc.lancamentos.forEach((l) => {
         if (!ids.includes(l.id) || ladoDoCartao(l)) return;
@@ -1973,6 +2096,9 @@
         if (perfilId !== undefined) l.perfilId = perfilId;
         if (categoriaId !== undefined) l.categoriaId = categoriaId;
         if (tipo === "interno") { l.sentido = l.sentido === "entrada" ? "entrada" : "saida"; l.direcao = l.sentido; }
+        // transferência entre contas: o outro lado recebe o mesmo perfil e a mesma categoria
+        const par = l.transferencia ? parDaTransferencia(l) : null;
+        if (par) { if (perfilId !== undefined) par.perfilId = perfilId; if (categoriaId !== undefined) par.categoriaId = categoriaId; }
         n += 1;
       });
       return { alterados: n };
@@ -2035,17 +2161,21 @@
       const destino: Moeda = d.destino || moedaAtual();
       const ids = new Set(Array.isArray(d.ids) ? d.ids.slice(0, 5000) : []);
       if (!doc.config.multicambio || !ids.size) throw erro("OPERATION_FAILED");     // destino: a moeda escolhida (inclusive o Real)
-      // Unidade indivisível: a série inteira (parcelas/recorrência) E a divisão inteira, de forma TRANSITIVA
+      // Unidade indivisível: a série inteira (parcelas/recorrência), a divisão inteira e os dois lados de uma
+      // transferência entre contas, de forma TRANSITIVA
       // (uma parte de divisão que é origem de outra série leva essa série, que pode ter outras divisões…).
       // O conjunto completo é calculado antes de mexer em qualquer registro.
       const chaveSerie = (l: Lancamento) => (l.tipo === "recorrente" ? (l.serieId && !String(l.serieId).startsWith("removida:") ? l.serieId : l.id) : null);
-      const series = new Set<string | null>(), divisoes = new Set<string>(), mover = new Set<Lancamento>();
+      // e os dois lados de um pagamento de fatura (o do cartão não aparece na lista: A2)
+      const series = new Set<string | null>(), divisoes = new Set<string>(), transferencias = new Set<string>(), pagamentos = new Set<string>(), mover = new Set<Lancamento>();
       const candidatos = doc.lancamentos.filter((l) => moedaDe(l) !== destino);
       const incluir = (l: Lancamento): boolean => {
         if (mover.has(l)) return false;
         mover.add(l);
         const s = chaveSerie(l); if (s) series.add(s);
         if (l.divisao) divisoes.add(l.divisao.id);
+        if (l.transferencia) transferencias.add(l.transferencia.grupo);
+        if (l.pagamento) pagamentos.add(l.pagamento.grupo);
         return true;
       };
       candidatos.forEach((l) => { if (ids.has(l.id)) incluir(l); });
@@ -2053,22 +2183,26 @@
         mudou = false;
         candidatos.forEach((l) => {
           if (mover.has(l)) return;
-          if (series.has(l.id) || series.has(chaveSerie(l)) || (l.divisao && divisoes.has(l.divisao.id))) mudou = incluir(l) || mudou;
+          if (series.has(l.id) || series.has(chaveSerie(l)) || (l.divisao && divisoes.has(l.divisao.id))
+            || (l.transferencia && transferencias.has(l.transferencia.grupo))
+            || (l.pagamento && pagamentos.has(l.pagamento.grupo))) mudou = incluir(l) || mudou;
         });
       }
       // Conta, categoria e perfil passam a ser os da moeda de destino: o de mesmo nome, ou uma cópia
       // (conta copiada começa com saldo 0 — o saldo pertence à outra moeda). Débito sai da conta nova
       // (sincronizarSaldos desfaz o efeito na conta antiga e aplica na nova).
-      const mapa: Record<string, Id> = {};
+      // Dois itens diferentes nunca viram um só: com dois "Itaú" iguais, o segundo ganha a sua cópia (D15-04)
+      const mapa: Record<string, Id> = {}, dono: Record<string, Id> = {};
       const equivalente = <T extends { id: Id; nome: string; moeda?: Moeda; tipo?: string }>(lista: T[], prefixo: string, id: Id | null | undefined, copiar: (x: T) => object) => {
         if (!id) return id;
         const atual = lista.find((x) => x.id === id);
         if (!atual || moedaDe(atual) === destino) return id;
         if (mapa[id]) return mapa[id];
-        const igual = lista.find((x) => moedaDe(x) === destino && x.nome === atual.nome && (prefixo !== "c" || x.tipo === atual.tipo));
+        const igual = lista.find((x) => moedaDe(x) === destino && x.nome === atual.nome && (prefixo !== "c" || x.tipo === atual.tipo)
+          && (!dono[x.id] || dono[x.id] === id));
         const alvo = igual || Object.assign({}, atual, copiar(atual), { id: novoId(prefixo), moeda: destino });
         if (!igual) lista.push(alvo);
-        mapa[id] = alvo.id;
+        mapa[id] = alvo.id; dono[alvo.id] = id;
         return alvo.id;
       };
       mover.forEach((l) => {
@@ -2076,6 +2210,13 @@
         l.contaId = equivalente(doc.contas, "c", l.contaId, () => ({ saldo: 0, historico: [] }));
         l.categoriaId = equivalente(doc.categorias, "k", l.categoriaId, () => ({ orcamentos: {} }));
         l.perfilId = equivalente(doc.perfis, "p", l.perfilId, () => ({}));
+      });
+      // os pares continuam inteiros, na mesma moeda e em contas diferentes (a gravação inteira é desfeita se não)
+      mover.forEach((l) => {
+        const par = l.pagamento ? parDoPagamento(l) : l.transferencia ? parDaTransferencia(l) : null;
+        if (!par) return;
+        if (moedaDe(par) !== moedaDe(l)) throw erro("OPERATION_FAILED");
+        if (l.transferencia && (!l.contaId || l.contaId === par.contaId)) throw erro("TRANSFER_ACCOUNTS");
       });
       return { transferidos: mover.size };
     },
@@ -2113,6 +2254,7 @@
     const exec = (action: string, data?: unknown): unknown => {
       const d = (data && typeof data === "object" ? data : {}) as Dados;
       if (ehEscrita(action)) return clone(ESCRITAS[action](d));
+      if (action === A.abrirMarco || action === A.fecharMarco) return marcoNoLote(action, d);
       if (ehLeitura(action) && action !== A.abrirMarco && action !== A.fecharMarco && action !== A.descartarMarcos) {
         sincronizarSaldos();                                      // a leitura no meio do lote vê o efeito das etapas anteriores
         return action === A.getConfig || action === A.getLancamentosOutrasMoedas || action === A.getImpactoExclusao ? clone(LEITURAS[action](d)) : lerNaMoeda(action, d);

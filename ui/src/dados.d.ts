@@ -48,6 +48,9 @@ declare global {
     origemId?: string;
     /** Pagamento de fatura (tipo "fatura"): as duas transações têm o mesmo grupo; "pagante" aparece em Transações, "cartao" não */
     pagamento?: { grupo: Id; lado: "pagante" | "cartao" };
+    /** Transferência entre contas cadastradas (tipo "interno"): a saída e a entrada têm o mesmo grupo; dividida, cada
+     *  parte de um lado tem a gêmea do outro com o mesmo número de parte */
+    transferencia?: { grupo: Id; lado: Sentido; parte: number };
     /** Receita que quita a fatura de um perfil: o mês ("AAAA-MM") da fatura paga (o perfil é o do lançamento) */
     faturaPerfil?: string;
   }
@@ -70,9 +73,11 @@ declare global {
   /* ---------------- o que as telas recebem ---------------- */
   type ResumoCategoria = { nome: string; icone: string; cor: string | null };
   /** Lançamento como a interface o recebe: com nome da conta, categoria e perfil */
-  /** parFatura: no pagamento de fatura, o id da outra transação do par (a do cartão abre a do pagante) */
+  /** parFatura: no pagamento de fatura, o id da outra transação do par (a do cartão abre a do pagante).
+   *  parTransferencia: na transferência entre contas, a outra transação. contaPar: a conta da outra transação do par
+   *  (transferência ou pagamento de fatura) */
   type LancamentoTela = Lancamento & { nomeConta: string; ultimos4Digitos: string; categoria: ResumoCategoria | null; perfil: { nome: string; cor: string | null } | null;
-    parFatura?: Id | null };
+    parFatura?: Id | null; parTransferencia?: Id | null; contaPar?: Id | null };
   interface ContaTela {
     id: Id; nome: string; ultimos4Digitos: string; tipo: string; tipoInvestimento: string; oculta: boolean; cor: string | null | undefined;
     instituicao: string; limite: number | null; fechamento: number | null; vencimento: number | null; ciclos: Record<string, CicloCartao>;

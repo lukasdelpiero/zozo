@@ -656,6 +656,19 @@ def _gravar_documento(email: str, versao_anterior: int, conteudo: str) -> Comand
             "WHERE email = ? AND versao = ?", (versao_anterior + 1, conteudo, email, versao_anterior))
 
 
+async def _exigir_documento_na_troca(ctx: Contexto, email: str, versao_anterior: int) -> None:
+    """
+    Troca da chave (senha, proteção avançada, migração) com versaoAnterior 0 e cópias no histórico: o documento sumiu
+    do servidor. Gravar agora criaria um documento novo, vazio, por cima das cópias recifradas: os dados viram "nada"
+    (auditoria 15/12, A1). Recusa; a pessoa abre o app (que restaura do histórico) ou apaga os dados de propósito antes
+    de trocar a chave. A recuperação de senha fica de fora: lá o navegador já restaura a cópia mais recente do histórico
+    como documento (e o servidor não vê se o conteúdo cifrado está vazio).
+    """
+    if versao_anterior == 0 and await ctx.banco.primeiro("SELECT 1 AS x FROM historico WHERE email = ? LIMIT 1", email):
+        ctx.evento("troca_chave_sem_documento", email)
+        raise Falha(409, "DOCUMENT_MISSING_LOCKED")
+
+
 # A tabela "guarda" só aceita ok = 1: se o comando anterior não alterou exatamente
 # uma linha, a inserção falha e o lote inteiro é desfeito (nada fica pela metade).
 _GUARDA: Comando = ("INSERT INTO guarda (ok) VALUES (changes())", ())
@@ -1641,6 +1654,7 @@ async def _rota(ctx: Contexto) -> Resposta:
         sal, it, kdf = _sal(b.get("sal")), _iteracoes(b.get("iteracoes")), _kdf(b.get("kdf"))
         nova_prova, conteudo, va = _prova(b.get("prova")), _conteudo(b.get("conteudo")), _versao(b.get("versaoAnterior"))
         await _exigir_codigo_atual(ctx, email, conta, b.get("codigo"))
+        await _exigir_documento_na_troca(ctx, email, va)
         antes, depois = await _historico_recifrado(ctx, email, b, sal, completo=False)
         await _lote_atomico(ctx.banco, [
             *antes,
@@ -1687,6 +1701,7 @@ async def _rota(ctx: Contexto) -> Resposta:
             raise Falha(400, "INVALID_REQUEST")
         sal, nova_prova = _sal(b.get("sal")), _prova(b.get("prova"))
         conteudo, va = _conteudo(b.get("conteudo")), _versao(b.get("versaoAnterior"))
+        await _exigir_documento_na_troca(ctx, email, va)
         # Migração automática nunca descarta backups: o histórico recifrado tem de cobrir TODAS as versões
         antes, depois = await _historico_recifrado(ctx, email, b, sal, completo=True)
         await _lote_atomico(ctx.banco, [
@@ -1799,6 +1814,7 @@ async def _rota(ctx: Contexto) -> Resposta:
         conteudo, va = _conteudo(b.get("conteudo")), _versao(b.get("versaoAnterior"))
         if hmac.compare_digest(_verificador(nova_prova), str(conta["verificador"])):
             raise Falha(400, "INVALID_REQUEST")             # a mesma chave de antes: não houve troca
+        await _exigir_documento_na_troca(ctx, email, va)
         antes, depois = await _historico_recifrado(ctx, email, b, sal, completo=False)
         await _lote_atomico(ctx.banco, [
             *antes,

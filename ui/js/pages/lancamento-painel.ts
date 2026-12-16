@@ -5,6 +5,9 @@
    • Data, nome, valor e observação: clique e edite; salva ao sair do campo
    • Despesa/Estorno · Saída/Entrada acima do valor
    • Conta, categoria e recorrência abrem no próprio painel com "voltar"
+   • Transferência nova: "Entre contas cadastradas" mostra a conta de destino (conta 1 → conta 2) e cria as duas
+     transações ligadas (saída e entrada). Depois de criada, o painel mostra as duas contas; editar muda os dois
+     lados e excluir exclui os dois
    • Histórico do mesmo nome no mesmo formato da lista principal
    ============================================================= */
 (function (ZoZo: ZoZoGlobal) {
@@ -42,6 +45,24 @@
   const temCategoria = (d: TipoDaTransacao) => d.tipo === "regular" || d.tipo === "estorno" || d.tipo === "recorrente" || d.tipo === "debito" || d.tipo === "fatura";
   // Débito e pagamento de fatura saem de uma conta (cartão não)
   const ehDebito = (d: TipoDaTransacao) => d.tipo === "debito" || d.tipo === "fatura" || (d.tipo === "recorrente" && d.debito === true);
+  // Contas que cada tipo oferece: Regular (despesa e estorno) só cartão de crédito; Receita e Débito só contas de
+  // dinheiro; Transferência, todas. Recorrente e pagamento de fatura seguem a regra do débito (cartão não)
+  const CONTAS_DINHEIRO: readonly string[] = ["corrente", "poupanca", "investimento", "outros"];
+  const CONTAS_DO_TIPO: Record<string, readonly string[]> = { regular: ["cartao"], estorno: ["cartao"], receita: CONTAS_DINHEIRO, debito: CONTAS_DINHEIRO };
+  function aceitaConta(d: TipoDaTransacao, c: { tipo: string }): boolean {
+    const tipos = CONTAS_DO_TIPO[d.tipo];
+    return tipos ? tipos.includes(c.tipo) : !ehDebito(d) || c.tipo !== "cartao";
+  }
+  /** A regra de contas do tipo numa frase (null: o tipo aceita qualquer conta) */
+  function regraDaConta(d: TipoDaTransacao): string | null {
+    if (d.tipo === "regular" || d.tipo === "estorno") return "Regular usa um cartão de crédito.";
+    if (d.tipo === "receita" || d.tipo === "debito") return NOMES[d.tipo] + " usa uma conta corrente, poupança, de investimento ou outros.";
+    return ehDebito(d) ? ZoZo.messages.FRIENDLY.DEBIT_ACCOUNT : null;
+  }
+  const NOVAS_CONTAS: Array<{ tipo: TipoConta; icone: string; label: string }> = [
+    { tipo: "corrente", icone: "banco", label: "Conta corrente ou poupança" }, { tipo: "cartao", icone: "cartao", label: "Cartão de crédito" },
+    { tipo: "investimento", icone: "investimentos", label: "Investimentos" }, { tipo: "emprestimo", icone: "emprestimo", label: "Empréstimos" },
+    { tipo: "outros", icone: "carteira", label: "Outros" }];
   const norm = (t: unknown) => String(t || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
 
   function dataLonga(iso: string) {
@@ -100,8 +121,15 @@
       }, opts.preset || {})
       : Object.assign({}, original);
     d.sentido = d.sentido || "saida";
+    // nova: começa na primeira conta que o tipo aceita (Regular = o primeiro cartão)
+    if (novo && !contas.some((c) => c.id === d.contaId && aceitaConta(d, c))) d.contaId = (contas.find((c) => !c.oculta && aceitaConta(d, c)) || { id: null }).id;
     let pendenteRec: RecorrenciaPendente = null;      // recorrência escolhida antes de criar o lançamento
     let pendenteDiv: ParteDivisao[] | null = null;    // divisão escolhida antes de criar (gravada junto com a transação)
+    // Transferência entre contas cadastradas: ao criar, a caixa e a conta de destino; depois, o outro lado gravado
+    let entreContas = false;
+    let contaDestinoId: Id | null = null;
+    const pareada = !novo && !!gravada.transferencia && !!gravada.parTransferencia;
+    const comDuasContas = () => (novo ? d.tipo === "interno" && entreContas : pareada);
     /** a divisão escolhida ainda fecha com o valor e a data da transação nova? */
     const divisaoFecha = () => !!pendenteDiv && pendenteDiv.reduce((s, p) => s + Math.round(p.valor * 100), 0) === Math.round((d.valor || 0) * 100)
       && pendenteDiv.every((p) => p.data === d.data);
@@ -131,7 +159,7 @@
     }
 
     /* ---------- título: tipo com menu ---------- */
-    const permitidos = tiposPermitidos(original || d, novo);
+    const permitidos = pareada ? [] : tiposPermitidos(original || d, novo);   // transferência entre contas continua transferência
     const tituloTxt = h("span", null, NOMES[d.tipo] || "Transação");
     const tituloBtn = h("button", { type: "button", class: permitidos.length ? ZoZo.pecas.tipoSelecao : ZoZo.pecas.tipoSelecaoFixo, "aria-haspopup": permitidos.length ? "menu" : undefined },
       tituloTxt, permitidos.length ? icon("chevron-down", { size: 14, stroke: 2.25 }) : null);
@@ -140,19 +168,18 @@
         label: NOMES[t], check: NOMES[t] === NOMES[d.tipo],
         onClick: () => {
           if (NOMES[t] === NOMES[d.tipo]) return;
-          const antes = { tipo: d.tipo, contaId: d.contaId };
+          const antes = { tipo: d.tipo, contaId: d.contaId, sentido: d.sentido };
           d.tipo = t;
           if (t !== "interno") d.sentido = "saida";
-          // Débito sai de uma CONTA (cartão não vale): com um cartão escolhido — ao criar ou ao editar —
-          // troca para a primeira conta disponível; sem nenhuma, avisa em vez de falhar calado
-          if (t === "debito") {
-            const c = contas.find((x) => x.id === d.contaId);
-            if (!c || c.tipo === "cartao") {
-              const conta = contas.find((x) => !x.oculta && x.tipo !== "cartao");
-              if (!conta) { Object.assign(d, antes); ctx.toast(ZoZo.messages.FRIENDLY.DEBIT_ACCOUNT, { tone: "error" }); return; }
-              d.contaId = conta.id;
-              if (!novo) ctx.toast("Débito sai de uma conta: a transação passou para " + conta.nome + ".");
-            }
+          // Cada tipo aceita certas contas (aceitaConta): a escolhida não serve — ao criar ou ao editar — troca
+          // para a primeira que serve; sem nenhuma, avisa em vez de falhar calado
+          const regra = regraDaConta(d);
+          const c = contas.find((x) => x.id === d.contaId);
+          if (regra && (!c || !aceitaConta(d, c))) {
+            const conta = contas.find((x) => !x.oculta && aceitaConta(d, x));
+            if (!conta) { Object.assign(d, antes); ctx.toast(regra + " Nenhuma conta assim está cadastrada.", { tone: "error" }); return; }
+            d.contaId = conta.id;
+            if (!novo) ctx.toast(regra + " A transação passou para " + conta.nome + ".");
           }
           if (novo) desenhar(); else salvar(() => Object.assign(d, antes)).then(() => reabrir());
         },
@@ -218,6 +245,8 @@
       const atual = regular ? d.tipo : d.sentido;
       const rotulo = (opcoes.find(([v]) => v === atual) || opcoes[0])[1];
       const btn = h("button", { type: "button", class: ZoZo.pecas.lpSub, "aria-haspopup": "menu" }, rotulo, icon("chevron-down", { size: 13, stroke: 2.25 }));
+      // entre contas: sempre sai da conta 1 e entra na conta 2; o seletor some, mas guarda o lugar (o valor não se move)
+      if (comDuasContas()) { btn.classList.add("tw:invisible"); btn.setAttribute("aria-hidden", "true"); btn.tabIndex = -1; return btn; }
       btn.addEventListener("click", () => ZoZo.menu.abrir(btn, opcoes.map(([v, t]) => ({
         label: t, check: v === atual,
         onClick: () => {
@@ -238,13 +267,73 @@
         onClick: abrirPainel }, icon("chevron-right", { size: tamanho }));
     }
 
+    /** Botão de uma conta (ponto da cor + nome), com o menu das contas que podem ser escolhidas */
+    function botaoConta(id: Id | null | undefined, vazioTxt: string, opcoes: ContaTela[], rotulo: string, aoEscolher: (c: ContaTela) => void) {
+      const conta = contas.find((c) => c.id === id);
+      const btn = h("button", { type: "button", class: ZoZo.pecas.lpConta, "aria-haspopup": "menu", title: rotulo },
+        h("span", { class: ZoZo.pecas.lpContaPonto, style: { background: F.cor(conta && conta.cor, "var(--palette-16)") } }),
+        h("span", null, conta ? conta.nome + (conta.ultimos4Digitos ? " " + conta.ultimos4Digitos : "") : vazioTxt));
+      btn.setAttribute("aria-label", rotulo + ": " + (conta ? conta.nome : vazioTxt));
+      btn.addEventListener("click", () => ZoZo.menu.contas(btn, { contas: opcoes, atual: id || null,
+        aoEscolher: (c: ContaTela) => { if (c.id !== id) aoEscolher(c); }, vazio: "Cadastre outra conta para transferir entre contas" }));
+      return btn;
+    }
+    /** Transferência entre contas: conta 1 → conta 2. Cada lado lista as contas visíveis, menos a do outro lado */
+    function campoDuasContas() {
+      const visiveis = (atual: Id | null | undefined, outra: Id | null | undefined) => contas.filter((c) => (!c.oculta || c.id === atual) && c.id !== outra);
+      let origem: Id | null | undefined, destino: Id | null | undefined;
+      let trocarOrigem: (c: ContaTela) => void, trocarDestino: (c: ContaTela) => void;
+      if (novo) {
+        origem = d.contaId; destino = contaDestinoId;
+        trocarOrigem = (c) => { d.contaId = c.id; if (contaDestinoId === c.id) contaDestinoId = null; desenhar(); };
+        trocarDestino = (c) => { contaDestinoId = c.id; desenhar(); };
+      } else {
+        // a transação aberta pode ser a saída ou a entrada; a outra é atualizada pelo id dela (o serviço espelha o resto)
+        const saida = gravada.transferencia && gravada.transferencia.lado === "saida";
+        const daqui = (c: ContaTela) => { const antes = d.contaId; d.contaId = c.id; salvar(() => { d.contaId = antes; }).then(reabrir); };
+        const doPar = (c: ContaTela) => {
+          statusEl.textContent = "Salvando…"; statusEl.className = ZoZo.pecas.lpSituacao;
+          fila = fila.then(() => ctx.bridge.request(A.updateLancamento, { id: gravada.parTransferencia,
+            lancamento: Object.assign(payload(), { contaId: c.id, sentido: saida ? "entrada" : "saida" }) })
+            .then(() => ctx.recarregarTudo()).then(reabrir)
+            .catch((e: ErroPonte) => { statusEl.textContent = e.friendly; statusEl.className = ZoZo.pecas.lpSituacaoErro; }));
+        };
+        origem = saida ? d.contaId : gravada.contaPar; destino = saida ? gravada.contaPar : d.contaId;
+        trocarOrigem = saida ? daqui : doPar; trocarDestino = saida ? doPar : daqui;
+      }
+      return h("div", { class: ZoZo.pecas.lpContasPar },
+        botaoConta(origem, "Sem conta", visiveis(origem, destino), "Conta de saída", trocarOrigem),
+        h("span", { class: ZoZo.pecas.lpContasSeta, "aria-hidden": "true" }, icon("seta-direita", { size: 14, stroke: 2.25 })),
+        botaoConta(destino, novo ? "Conta de destino" : "Sem conta", visiveis(destino, origem), "Conta de entrada", trocarDestino));
+    }
+    /** "Entre contas cadastradas": só ao criar uma transferência */
+    function campoEntreContas() {
+      if (!novo || d.tipo !== "interno") return null;
+      const input = h("input", { type: "checkbox", class: ZoZo.pecas.lpEntreContasEntrada, "data-entre-contas": "" }) as HTMLInputElement;
+      input.checked = entreContas;
+      input.addEventListener("change", () => {
+        entreContas = input.checked;
+        if (entreContas) d.sentido = "saida";
+        statusEl.textContent = "";
+        desenhar();
+        corpo.querySelector<HTMLInputElement>("[data-entre-contas]")?.focus();
+      });
+      return h("label", { class: ZoZo.pecas.lpEntreContas }, input,
+        h("span", { class: ZoZo.pecas.lpEntreContasQuadro, "aria-hidden": "true" }, icon("check", { size: 7, stroke: 4 })),
+        h("span", null, "Entre contas cadastradas"));
+    }
+
     /** Conta: escolhida no menu (ao criar e depois, em qualquer tipo); a seta ao lado lista as transações dela */
     function campoConta() {
+      if (comDuasContas()) return campoDuasContas();
       const conta = contas.find((c) => c.id === d.contaId);
       const conteudo = [h("span", { class: ZoZo.pecas.lpContaPonto, style: { background: F.cor(conta && conta.cor, "var(--palette-16)") } }),
         h("span", null, conta ? conta.nome + (conta.ultimos4Digitos ? " " + conta.ultimos4Digitos : "") : "Sem conta")];
       const btn = h("button", { type: "button", class: ZoZo.pecas.lpConta, "aria-haspopup": "menu", title: "Trocar conta" }, conteudo);   // clicar na conta abre a lista
-      const escolhiveis = contas.filter((c) => (!c.oculta || c.id === d.contaId) && (!ehDebito(d) || c.tipo !== "cartao"));   // débito: cartão não
+      // só as contas que o tipo aceita; a atual continua na lista (transação antiga numa conta de outro tipo)
+      const escolhiveis = contas.filter((c) => c.id === d.contaId || (!c.oculta && aceitaConta(d, c)));
+      const novas = NOVAS_CONTAS.filter((n) => aceitaConta(d, n));
+      const regra = regraDaConta(d);
       btn.addEventListener("click", () => ZoZo.menu.contas(btn, {
         contas: escolhiveis, atual: d.contaId,
         aoEscolher: (c: ContaTela) => {
@@ -252,15 +341,11 @@
           const antes = d.contaId; d.contaId = c.id;
           if (novo) desenhar(); else salvar(() => { d.contaId = antes; }).then(reabrir);
         },
-        vazio: ehDebito(d) ? "Nenhuma conta (cartão não vale para " + (d.tipo === "fatura" ? "pagar a fatura)" : "débito)") : "Nenhuma conta cadastrada",
-        rodape: [ehDebito(d)
-          ? { icone: "mais", label: "Nova conta", onClick: () => novaConta("corrente") }
-          : { icone: "mais", label: "Nova conta", submenu: [
-            { icone: "banco", label: "Conta corrente ou poupança", onClick: () => novaConta("corrente") },
-            { icone: "cartao", label: "Cartão de crédito", onClick: () => novaConta("cartao") },
-            { icone: "investimentos", label: "Investimentos", onClick: () => novaConta("investimento") },
-            { icone: "emprestimo", label: "Empréstimos", onClick: () => novaConta("emprestimo") },
-            { icone: "carteira", label: "Outros", onClick: () => novaConta("outros") }] }],
+        vazio: regra || "Nenhuma conta cadastrada",
+        // "Nova conta" oferece só os tipos que servem (Regular: direto o cartão)
+        rodape: [novas.length === 1
+          ? { icone: "mais", label: "Nova conta", onClick: () => novaConta(novas[0].tipo) }
+          : { icone: "mais", label: "Nova conta", submenu: novas.map((n) => ({ icone: n.icone, label: n.label, onClick: () => novaConta(n.tipo) })) }],
       }));
       return h("div", { class: ZoZo.pecas.lpContaLinha }, btn,
         conta ? seta(conta.nome, () => ZoZo.contasShared.abrirDetalheConta(conta, ctx, { voltar: voltarParaCa }), 16) : null);
@@ -411,7 +496,7 @@
 
       mount(corpo,
         h("section", { class: ZoZo.pecas.lpTopo },
-          h("div", { class: ZoZo.pecas.lpTopoEsquerda }, campoData(), campoNome(), campoConta()),
+          h("div", { class: ZoZo.pecas.lpTopoEsquerda }, campoData(), campoNome(), campoConta(), campoEntreContas()),
           h("div", { class: ZoZo.pecas.lpTopoDireita }, subtipo(), campoValor())),
         h("section", { class: ZoZo.pecas.lpProps },
           temCategoria(d) ? h("div", { class: [ZoZo.pecas.lpProp, ZoZo.pecas.ctxPilulasPainel] }, h("span", { class: ZoZo.pecas.lpPropRotulo }, "Categoria"),
@@ -449,7 +534,14 @@
       if (!(d.valor > 0)) { statusEl.textContent = "Informe um valor maior que zero."; statusEl.className = ZoZo.pecas.lpSituacaoErro; if (valorEl) valorEl.focus(); return; }
       if (temCategoria(d) && !d.categoriaId) { statusEl.textContent = "Escolha uma categoria."; statusEl.className = ZoZo.pecas.lpSituacaoErro; return; }
       if (comPerfis && !d.perfilId) { statusEl.textContent = "Escolha um perfil."; statusEl.className = ZoZo.pecas.lpSituacaoErro; return; }
-      if (d.tipo === "debito" && !contas.some((c) => c.id === d.contaId && c.tipo !== "cartao")) { statusEl.textContent = ZoZo.messages.FRIENDLY.DEBIT_ACCOUNT; statusEl.className = ZoZo.pecas.lpSituacaoErro; return; }
+      const entre = comDuasContas();
+      const regra = regraDaConta(d);
+      if (regra && !entre && !contas.some((c) => c.id === d.contaId && aceitaConta(d, c))) { statusEl.textContent = regra; statusEl.className = ZoZo.pecas.lpSituacaoErro; return; }
+      if (entre && (!d.contaId || !contaDestinoId || d.contaId === contaDestinoId)) {
+        statusEl.textContent = d.contaId && !contaDestinoId ? "Escolha a conta de destino." : ZoZo.messages.FRIENDLY.TRANSFER_ACCOUNTS;
+        statusEl.className = ZoZo.pecas.lpSituacaoErro; return;
+      }
+      if (entre) d.sentido = "saida";
       const divisao = comPerfis && d.tipo !== "fatura" && pendenteDiv ? pendenteDiv : null;
       if (divisao && !divisaoFecha()) {
         statusEl.textContent = "O valor ou a data mudou depois da divisão. Abra a divisão de novo para conferir as partes.";
@@ -459,23 +551,24 @@
       const rec = pendenteRec;
       // transação, recorrência e divisão numa gravação só: ou entra tudo, ou nada
       ZoZo.servico.lote((exec) => {
-        const id = exec(A.createLancamento, { lancamento: payload() }).lancamento.id;
+        // entre contas: a saída na conta 1 e a entrada na conta 2, ligadas (a divisão vale para as duas)
+        const id = exec(A.createLancamento, { lancamento: payload(), contaDestinoId: entre ? contaDestinoId : undefined }).lancamento.id;
         if (rec && rec.vincular) exec(A.vincularRecorrencia, { id, serieId: rec.vincular.id });
         if (rec && rec.nova) exec(A.tornarRecorrente, Object.assign({ id }, rec.nova));
         if (divisao) exec(A.dividirLancamento, { id, partes: divisao.map((p) => Object.assign({}, p, { data: d.data })) });
         return id;
       }).then((id: Id) => {
-        ctx.toast("Transação criada.");
+        ctx.toast(entre ? "Transferência criada nas duas contas." : "Transação criada.");
         return ctx.recarregarTudo().then(() => abrir({ id }, ctx, { recemCriada: true }));
       }).catch((e: ErroPonte) => { btn.disabled = false; statusEl.textContent = e.friendly; statusEl.className = ZoZo.pecas.lpSituacaoErro; });
     }
 
     const excluir = () => {
       const origemParcelada = gravada.recorrencia === "parcelada" && (!gravada.serieId || gravada.serieId === gravada.id);
-      ZoZo.feedback.confirmarExclusao("Excluir transação?", "Tem certeza de que deseja excluir esta transação?" +
+      ZoZo.feedback.confirmarExclusao(pareada ? "Excluir transferência?" : "Excluir transação?", pareada ? "As duas transações desta transferência serão excluídas." : "Tem certeza de que deseja excluir esta transação?" +
         (origemParcelada ? " As parcelas futuras desta compra também serão excluídas. As parcelas já pagas continuam." : ""))
         .then((ok) => ok && ctx.bridge.request(A.deleteLancamento, { id: gravada.id }).then(() => {
-          ctx.detail.close({ silencioso: true }); ctx.toast("Transação excluída."); return ctx.recarregarTudo();
+          ctx.detail.close({ silencioso: true }); ctx.toast(pareada ? "Transferência excluída nas duas contas." : "Transação excluída."); return ctx.recarregarTudo();
         }).catch((e: ErroPonte) => ctx.toast(e.friendly, { tone: "error" })));
     };
 

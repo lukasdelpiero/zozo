@@ -753,6 +753,23 @@ test("proteção avançada: conexão caída depois da troca não perde a sessão
   assert.deepEqual((await h.chamar("loadUserData")).documento, { texto: "depois" });
 });
 
+test("A1 (auditoria 15/12): documento sumido com histórico guardado: trocar a senha ou ligar a proteção avançada é recusado e nada muda", async () => {
+  for (const comHistorico of [true, false]) {
+    const srv = servidorFalso(), email = `sumiu${comHistorico ? "h" : "m"}@exemplo.test`, senha = novaSenha();
+    const h = await cadastrar(srv, email, senha);
+    await h.chamar("loadUserData");
+    for (let i = 1; i <= 3; i++) await h.chamar("saveUserData", { documento: { v: i } });
+    const c = srv.contas.get(email);
+    c.doc = null;                                  // o documento some; o histórico (ou só a marca deste navegador) fica
+    if (!comHistorico) c.historico = [];
+    const antes = structuredClone(c);
+    await assert.rejects(h.chamar("changePassword", { senhaAtual: senha, novaSenha: novaSenha() }), codigo("DOCUMENT_MISSING_LOCKED"));
+    await assert.rejects(h.chamar("setProtecao", { avancada: true, senha }), codigo("DOCUMENT_MISSING_LOCKED"));
+    assert.deepEqual(semCopia(c), semCopia(antes));
+    assert.equal(srv.pedidos.some((p) => p.metodo === "PUT" && (p.caminho === "/api/conta/senha" || p.caminho === "/api/conta/protecao")), false);
+  }
+});
+
 test("troca de senha mantém o histórico, recifrado com a chave nova (junto ou em etapas)", async () => {
   // auditoria de segurança 03/11 (A3): antes, a troca normal apagava o histórico inteiro
   for (const grande of [false, true]) {

@@ -74,12 +74,13 @@ test("fatura: cartão de crédito e empréstimo do perfil, no mês pedido, em or
   const cartao = await conta("Visa", "cartao"), emprestimo = await conta("Crédito", "emprestimo"), corrente = await conta("Itaú", "corrente");
   await t.req(t.A.createLancamento, lanc({ data: "2025-03-20", descricao: "Cartão", contaId: cartao, perfilId: ana.id }));
   await t.req(t.A.createLancamento, lanc({ data: "2025-03-02", descricao: "Empréstimo", contaId: emprestimo, perfilId: ana.id, tipo: "interno", sentido: "saida" }));
-  await t.req(t.A.createLancamento, lanc({ data: "2025-03-05", descricao: "Na conta corrente", contaId: corrente, perfilId: ana.id }));
+  await t.req(t.A.createLancamento, lanc({ data: "2025-03-05", descricao: "Na conta corrente", contaId: corrente, perfilId: ana.id, tipo: "debito" }));
   await t.req(t.A.createLancamento, lanc({ data: "2025-03-06", descricao: "De outro perfil", contaId: cartao, perfilId: bia.id }));
   await t.req(t.A.createLancamento, lanc({ data: "2025-04-01", descricao: "Outro mês", contaId: cartao, perfilId: ana.id }));
   await t.req(t.A.createLancamento, lanc({ data: "2025-03-07", descricao: "Sem perfil", contaId: cartao }));
   await t.req(t.A.createLancamento, lanc({ data: "2025-03-08", descricao: "Parcela paga", contaId: emprestimo, perfilId: ana.id, tipo: "interno", sentido: "entrada" }));
-  await t.req(t.A.createLancamento, lanc({ data: "2025-03-09", descricao: "Receita no empréstimo", contaId: emprestimo, perfilId: ana.id, tipo: "receita" }));
+  // receita não entra em empréstimo (só conta de dinheiro)
+  await assert.rejects(t.req(t.A.createLancamento, lanc({ data: "2025-03-09", descricao: "Receita no empréstimo", contaId: emprestimo, perfilId: ana.id, tipo: "receita" })), codigo("INCOME_ACCOUNT"));
   const f = await t.req(t.A.getBoletoData, { perfilId: ana.id, mes: 3, ano: 2025 });
   assert.deepEqual(f.lancamentos.map((l) => l.descricao), ["Empréstimo", "Cartão"]);     // pagar o empréstimo não é gasto
   assert.deepEqual(f.periodos.map((p) => [p.nome, p.inicio, p.fim, p.semFechamento]),
@@ -239,7 +240,7 @@ test("excluir conta deixa as transações sem conta; excluir categoria em uso le
   const t = carregar();
   const { conta } = await t.req(t.A.createConta, { conta: { nome: "Itaú", tipo: "corrente", saldo: 100 } });
   const { categoria } = await t.req(t.A.createCategoria, { categoria: { nome: "Mercado" } });
-  const { lancamento } = await t.req(t.A.createLancamento, lanc({ contaId: conta.id, categoriaId: categoria.id }));
+  const { lancamento } = await t.req(t.A.createLancamento, lanc({ contaId: conta.id, categoriaId: categoria.id, tipo: "debito" }));
   await t.req(t.A.deleteConta, { id: conta.id });
   await t.req(t.A.deleteCategoria, { id: categoria.id });
   const l = (await t.req(t.A.getLancamentos)).lancamentos.find((x) => x.id === lancamento.id);
@@ -317,7 +318,7 @@ test("vincular uma transação a uma série e desvincular; parte de divisão nã
   await assert.rejects(t.req(t.A.vincularRecorrencia, { id: conta.id, serieId: origem.id }), codigo("SPLIT_INVALID"));
 });
 
-test("dividir: soma diferente, perfil repetido ou inexistente, data diferente, sem categoria e partes demais são recusados", async () => {
+test("dividir: soma diferente, perfil e categoria repetidos juntos, perfil inexistente, data diferente, sem categoria e partes demais são recusados", async () => {
   const t = carregar();
   const { perfil: a } = await t.req(t.A.createPerfil, { perfil: { nome: "A" } });
   const { perfil: b } = await t.req(t.A.createPerfil, { perfil: { nome: "B" } });
@@ -326,7 +327,7 @@ test("dividir: soma diferente, perfil repetido ou inexistente, data diferente, s
   const parte = (extra) => Object.assign({ data: "2025-03-10", valor: 50, perfilId: a.id, categoriaId: categoria.id }, extra);
   const casos = [
     [parte(), parte({ perfilId: b.id, valor: 49.99 })],                          // soma 99,99
-    [parte(), parte()],                                                           // perfil repetido
+    [parte(), parte()],                                                           // mesmo perfil e mesma categoria
     [parte(), parte({ perfilId: "p-de-outra-conta" })],
     [parte(), parte({ perfilId: b.id, data: "2025-03-11" })],
     [parte(), parte({ perfilId: b.id, categoriaId: null })],
@@ -642,13 +643,32 @@ test("frequência só da tabela: nomes herdados de Object viram mensal", async (
   }
 });
 
+test("dividir: o mesmo perfil vale com categorias diferentes", async () => {
+  const t = carregar();
+  const { perfil: ana } = await t.req(t.A.createPerfil, { perfil: { nome: "Ana" } });
+  const { perfil: bia } = await t.req(t.A.createPerfil, { perfil: { nome: "Bia" } });
+  const { categoria: mercado } = await t.req(t.A.createCategoria, { categoria: { nome: "Mercado" } });
+  const { categoria: casa } = await t.req(t.A.createCategoria, { categoria: { nome: "Casa" } });
+  const { lancamento } = await t.req(t.A.createLancamento, lanc({ valor: 100 }));
+  const parte = (perfilId, categoriaId, valor) => ({ descricao: "Compra", data: "2025-03-10", perfilId, categoriaId, valor });
+  // Ana em duas categorias + Bia numa delas
+  await t.req(t.A.dividirLancamento, { id: lancamento.id, partes: [parte(ana.id, mercado.id, 50), parte(ana.id, casa.id, 30), parte(bia.id, mercado.id, 20)] });
+  const ls = (await t.req(t.A.getLancamentos)).lancamentos;
+  assert.deepEqual(ls.map((l) => [l.perfil.nome, l.categoriaId, l.valor]).sort(),
+    [["Ana", casa.id, 30], ["Ana", mercado.id, 50], ["Bia", mercado.id, 20]].sort());
+  assert.ok(ls.every((l) => l.divisao && l.divisao.total === 100 && l.divisao.partes === 3));
+  // o mesmo par perfil + categoria continua recusado, e nada muda
+  await assert.rejects(t.req(t.A.dividirLancamento, { id: lancamento.id, partes: [parte(ana.id, mercado.id, 50), parte(ana.id, mercado.id, 50)] }), codigo("SPLIT_INVALID"));
+  assert.equal((await t.req(t.A.getLancamentos)).lancamentos.length, 3);
+});
+
 test("dividir ao criar: transação e divisão gravadas juntas; divisão que não fecha não deixa a transação criada", async () => {
   const t = carregar();
   const { conta } = await t.req(t.A.createConta, { conta: { nome: "Itaú", tipo: "corrente", saldo: 1000 } });
   const { perfil: ana } = await t.req(t.A.createPerfil, { perfil: { nome: "Ana" } });
   const { perfil: bia } = await t.req(t.A.createPerfil, { perfil: { nome: "Bia" } });
   const { categoria } = await t.req(t.A.createCategoria, { categoria: { nome: "Mercado", icone: "🛒" } });
-  const nova = { data: hoje(), descricao: "Mercado", valor: 100, tipo: "regular", contaId: conta.id, categoriaId: categoria.id, perfilId: ana.id };
+  const nova = { data: hoje(), descricao: "Mercado", valor: 100, tipo: "debito", contaId: conta.id, categoriaId: categoria.id, perfilId: ana.id };
   const partes = (a, b) => [{ descricao: "Mercado", data: hoje(), categoriaId: categoria.id, perfilId: ana.id, valor: a },
     { descricao: "Mercado", data: hoje(), categoriaId: categoria.id, perfilId: bia.id, valor: b }];
   const criarDividida = (p) => t.Z.servico.lote((exec) => {

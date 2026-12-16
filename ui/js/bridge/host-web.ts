@@ -456,6 +456,10 @@
       try { historico.push({ versao: v.versao, claro: await decifrar(atual.chave, email, v.versao, v.conteudo) }); }
       catch (e) { descartadas.push(v.versao); }                // já não abria: vai nomeada (o servidor só a apaga assim)
     }
+    // Sem documento no servidor, mas com cópias no histórico (ou este navegador já viu dados desta conta): o documento
+    // sumiu. Trocar a chave agora gravaria um documento vazio por cima de tudo (auditoria 15/12, A1). Recusa; abrir o
+    // app restaura do histórico, e recomeçar de propósito é Apagar todos os dados. O servidor recusa também.
+    if (!doc && (h && Array.isArray(h.versoes) && h.versoes.length > 0 || (await versaoConhecida(email)) > 0)) throw erro("DOCUMENT_MISSING_LOCKED");
     return { versao: doc ? doc.versao : 0, documento, historico, descartadas };
   }
   async function recifrarParaChave(email: string, lido: LidoParaTroca, nova: Chaves, sal: Bytes, provaAtual: string) {

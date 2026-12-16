@@ -463,15 +463,24 @@
     sim.addEventListener("click", () => decidir(true));
     nao.addEventListener("click", () => decidir(false));
   }
+  /**
+   * Sem consentimento, nada do que já estava na conversa pode voltar ao modelo: o modelo não guarda nada entre um
+   * pedido e outro, e o que ele "lembra" é a conversa que esta aba reenvia a cada ida. Apaga essa conversa (o que
+   * seria reenviado, as falas da tela e a lixeira) e descarta as respostas atrasadas. Depois de um novo "Concordo",
+   * a conversa recomeça vazia.
+   */
+  function apagarConversaSemConsentimento(aviso: string) {
+    geracao += 1;
+    if (cancelarPendente) cancelarPendente();
+    historico = []; falas = []; conversaId = novoId(); aceito = false; ocupado = false;
+    esvaziarLixeira();
+    if (janela) { digitando(false); mount(logEl); bolha(aviso, "bot"); pedirConsentimento(); atualizarEnvio(); }
+  }
   function retirarConsentimento() {
     if (!ctx) return;
-    ctx.bridge.request(A.zoConsentimento, { aceito: false }).then(() => {
-      geracao += 1;
-      if (cancelarPendente) cancelarPendente();
-      historico = []; falas = []; conversaId = novoId(); aceito = false; ocupado = false;
-      esvaziarLixeira();
-      if (janela) { mount(logEl); bolha("Consentimento retirado. A conversa foi apagada desta tela.", "bot"); pedirConsentimento(); atualizarEnvio(); }
-    }).catch((e: ErroPonte) => nota(e.friendly || FR.OPERATION_FAILED));
+    ctx.bridge.request(A.zoConsentimento, { aceito: false })
+      .then(() => apagarConversaSemConsentimento("Consentimento retirado. A conversa foi apagada desta tela."))
+      .catch((e: ErroPonte) => nota(e.friendly || FR.OPERATION_FAILED));
   }
   function novaConversa() {
     geracao += 1;
@@ -596,7 +605,13 @@
     } catch (e) {
       if (minha !== geracao) return;
       const x = e as Partial<ErroPonte>;
-      if (x && x.code === "CONSENT_REQUIRED") { aceito = false; pedirConsentimento(); }
+      if (x && x.code === "CONSENT_REQUIRED") {
+        // retirado em outra aba ou aparelho, ou o aviso mudou: o servidor recusou e nada foi enviado. A conversa
+        // antiga também sai daqui, senão voltaria ao modelo depois de um novo "Concordo" nesta aba
+        apagarConversaSemConsentimento("O consentimento precisa ser dado de novo, então apaguei a conversa desta tela."
+          + (gravou ? " O que apareceu como Gravado ficou salvo." : ""));
+        return;
+      }
       if (gravou) {
         // o que a pessoa confirmou JÁ foi gravado: a conversa mantém essa parte (repetir o pedido duplicaria) e o Zo
         // fica sabendo pela nota; só a resposta final faltou

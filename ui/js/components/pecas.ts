@@ -394,6 +394,15 @@ const classes = (function (ZoZo: ZoZoGlobal) {
       + "tw:[&>span:not(.lp-account-dot)]:text-ellipsis tw:[&>span:not(.lp-account-dot)]:whitespace-nowrap tw:[&>svg]:flex-none",
     lpContaPonto: "lp-account-dot tw:size-[9px] tw:rounded-[50%] tw:flex-none",
     lpContaLinha: "tw:inline-flex tw:items-center tw:gap-0.5 tw:min-w-0 tw:max-w-full",
+    // Transferência entre contas: conta de origem → conta de destino, na mesma linha (a seta com a cor do texto das contas)
+    lpContasPar: "tw:flex tw:items-center tw:min-w-0 tw:max-w-full",
+    lpContasSeta: "tw:flex-none tw:mx-2.5 tw:text-zz-cinza",
+    // "Entre contas cadastradas": a caixa no lugar do ponto da conta (mesmo tamanho e mesma posição) e o texto onde começa o nome
+    lpEntreContas: "tw:relative tw:self-start tw:inline-flex tw:items-center tw:gap-1.5 tw:h-6 tw:cursor-pointer tw:text-zz-cinza tw:text-[.8125rem] tw:font-[550] tw:hover:text-zz-text",
+    lpEntreContasEntrada: "tw:peer tw:absolute tw:left-0 tw:top-1/2 tw:-translate-y-1/2 tw:size-[9px] tw:m-0 tw:opacity-0 tw:cursor-pointer",
+    lpEntreContasQuadro: "tw:size-[9px] tw:flex-none tw:grid tw:place-items-center tw:border tw:border-zz-border-strong tw:rounded-[2px] tw:bg-zz-surface tw:text-transparent "
+      + "tw:peer-checked:bg-zz-primary tw:peer-checked:border-zz-primary tw:peer-checked:text-white "
+      + "tw:peer-focus-visible:outline-2 tw:peer-focus-visible:outline-[color:var(--color-focus)] tw:peer-focus-visible:outline-offset-2",
     lpSub: LP_BOTAO + " tw:self-end tw:h-6 tw:-mr-1.5",
     lpNome: LP_CAMPO + " tw:-ml-[7px] tw:text-ellipsis tw:placeholder:text-zz-cinza",
     lpValor: LP_CAMPO + " tw:w-[170px] tw:text-right tw:-mr-[7px] tw:[&.money--income]:text-(--color-income) tw:gaveta:text-left",

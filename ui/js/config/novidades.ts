@@ -13,6 +13,10 @@
     {
       versao: "3.20.0", quando: "novembro de 2026",
       itens: [
+        { icone: "🔄", tipo: "novo", titulo: "Transferência entre suas contas",
+          texto: "Ao criar uma transferência, marque Entre contas cadastradas e escolha a conta de destino. O ZoZo lança a saída e a entrada juntas, e editar ou excluir uma muda as duas." },
+        { icone: "✂️", tipo: "melhoria", titulo: "Divisão com o mesmo perfil",
+          texto: "Agora dá para dividir uma transação usando o mesmo perfil mais de uma vez, desde que cada parte tenha uma categoria diferente." },
         { icone: "🔑", tipo: "novo", titulo: "Códigos para entrar sem o celular",
           texto: "Ao ligar a verificação em duas etapas, você recebe dez códigos de reserva. Se perder o celular, cada um serve uma vez no lugar do código do aplicativo." },
         { icone: "👆", tipo: "novo", titulo: "Confirme com a digital ou o rosto",

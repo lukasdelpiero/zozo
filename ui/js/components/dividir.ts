@@ -4,7 +4,7 @@
    ZoZo.dividir.abrir(lancamento, ctx, aoTerminar)
    Regras: mesma data do original · soma = valor original (100%) — no modo personalizado, editar o valor ou o
    percentual de uma parte reajusta as outras na mesma proporção, então a soma fecha sempre ·
-   categoria e perfil em todas as partes · perfis sem repetição ·
+   categoria e perfil em todas as partes · o mesmo perfil só com categorias diferentes ·
    nomes e categorias podem repetir · recorrente: origem → uma série por parte; ocorrência → só aquele mês.
    Transação ainda não criada (opcoes.aoConfirmar): a janela só devolve as partes; quem chama grava a transação e a
    divisão juntas, numa gravação só.
@@ -220,7 +220,8 @@
       if (partes.some((p) => p.data !== data)) erros.push("Todas as partes precisam ter a data da transação original (" + dataCurta(data) + ").");
       if (partes.some((p) => !p.categoriaId)) erros.push("Escolha uma categoria para todas as partes.");
       if (partes.some((p) => !p.perfilId)) erros.push("Escolha um perfil para todas as partes.");
-      else if (new Set(partes.map((p) => p.perfilId)).size !== partes.length) erros.push("Cada parte precisa de um perfil diferente.");
+      else if (!partes.some((p) => !p.categoriaId) && new Set(partes.map((p) => p.perfilId + "|" + p.categoriaId)).size !== partes.length)
+        erros.push("Partes com o mesmo perfil precisam de categorias diferentes.");
       return erros;
     }
 

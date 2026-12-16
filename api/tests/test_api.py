@@ -2727,6 +2727,24 @@ class TesteTrocaDeChave(Base):
         self.assertEqual(self.api("PUT", "/api/conta/senha", dict(corpo2, historico=recifradas[:2], descartadas=[3]), prova=nova)[0], 200)
         self.assertEqual(set(self.historico_()), {1, 2})
 
+    def test_documento_sumido_com_historico_nao_troca_a_chave(self):
+        # auditoria 15/12 (A1): sem o documento, versaoAnterior 0 criaria um documento novo (vazio) por cima das cópias
+        self.con.execute("DELETE FROM documentos WHERE email = ?", (EMAIL,))
+        antes_conta, antes_hist = tuple(self.conta()), self.historico_()
+        recifradas = [{"versao": v, "conteudo": conteudo()} for v in (1, 2, 3)]
+        senha = {"sal": b64(os.urandom(16)), "iteracoes": 600000, "prova": prova(), "kdf": "argon2id-1", "conteudo": conteudo(),
+                 "versaoAnterior": 0, "historico": recifradas}
+        self.assertEqual(self.api("PUT", "/api/conta/senha", senha, prova=self.prova), (409, {"erro": "DOCUMENT_MISSING_LOCKED"}))
+        (st, r), _ = self.ligar_protecao(historico=recifradas)
+        self.assertEqual((st, r), (409, {"erro": "DOCUMENT_MISSING_LOCKED"}))
+        self.assertEqual((tuple(self.conta()), self.historico_()), (antes_conta, antes_hist))
+        self.assertIsNone(self.con.execute("SELECT 1 FROM documentos WHERE email = ?", (EMAIL,)).fetchone())
+        self.assertEqual(self.api("GET", "/api/documento", prova=self.prova)[0], 404)   # a senha antiga vale (sem documento, não 401)
+        self.assertTrue(any("troca_chave_sem_documento" in str(x) for x in self.api.logs))
+        # sem histórico (conta que nunca gravou), versaoAnterior 0 continua valendo
+        self.con.execute("DELETE FROM historico WHERE email = ?", (EMAIL,))
+        self.assertEqual(self.api("PUT", "/api/conta/senha", dict(senha, historico=[]), prova=self.prova)[0], 200)
+
 
 class TestePedidoInvalido(Base):
     def test_origem_malformada_ou_com_esquema_diferente_recusada(self):

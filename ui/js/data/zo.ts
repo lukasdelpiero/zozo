@@ -110,7 +110,7 @@
     const perfis = () => (opcoes.perfis() ? req(A.getPerfis).then((r) => (r.perfis || []).filter((p) => !p.arquivado)) : Promise.resolve([] as PerfilTela[]));
     const lancamentos = () => req(A.getLancamentos).then((r) => r.lancamentos || []);
     /** Marca do que uma exclusão alcança (o item e o que muda junto); a exclusão confere de novo no serviço (DEZ-02) */
-    const impacto = (tipo: "conta" | "categoria" | "perfil", id: Id) => req(A.getImpactoExclusao, { tipo, id }).then((r) => r.marca);
+    const impacto = (tipo: "conta" | "categoria" | "perfil" | "lancamento", id: Id) => req(A.getImpactoExclusao, { tipo, id }).then((r) => r.marca);
     const nomeConta = (c: ContaTela | undefined) => (c ? c.nome + (c.ultimos4Digitos ? " " + c.ultimos4Digitos : "") : "Sem conta");
 
     /* ---------------- leitura ---------------- */
@@ -198,11 +198,20 @@
      * continua valendo e que a moeda escolhida é a mesma de quando o cartão foi montado: o cartão mostrou os valores e
      * as contas de UMA moeda, e trocar de moeda no meio do caminho gravaria noutra (DEZ-01, DEZ-04).
      */
-    const gravacao = (moedaDoCartao: string): Gravar => (passo) => lote((x) => {
-      if (!vigente()) throw new ZoZo.messages.BridgeError(ENCERRADA, ZoZo.messages.FRIENDLY.STALE_PROPOSAL);
-      if ((x(A.getConfig).moeda || "BRL") !== moedaDoCartao) throw vencida();
-      return passo(x);
-    });
+    // O marco da lixeira em curso: escrita() o põe aqui e chama a gravação, que o lê na hora (síncrono) e tira as cópias
+    // de antes e depois DENTRO do lote. Assim o "Desfazer" só alcança o que esta gravação mudou (D15-01)
+    let marcoEmCurso: string | null = null;
+    const gravacao = (moedaDoCartao: string): Gravar => (passo) => {
+      const marco = marcoEmCurso;
+      return lote((x) => {
+        if (!vigente()) throw new ZoZo.messages.BridgeError(ENCERRADA, ZoZo.messages.FRIENDLY.STALE_PROPOSAL);
+        if ((x(A.getConfig).moeda || "BRL") !== moedaDoCartao) throw vencida();
+        if (marco) x(A.abrirMarco, { marco });
+        const r = passo(x);
+        if (marco) x(A.fecharMarco, { marco });
+        return r;
+      });
+    };
     // Lixeira temporal: cópia antes e depois de cada gravação (no serviço, só nesta aba); a janela recebe o marco para "Desfazer"
     // A confirmação vale UMA vez: chamar de novo devolve o mesmo resultado, sem gravar outra vez (nada de lançamento em dobro).
     // Conversa que já não vale (nova conversa, sair, consentimento retirado) não grava.
@@ -214,7 +223,10 @@
         // abrir o marco espera a fila do serviço: a conversa pode ter acabado nesse meio tempo
         if (!vigente()) { if (marco) req(A.descartarMarcos, { marco }).catch(() => null); return CANCELADA; }
         try {
-          const r = await executar();
+          let pendente: Promise<unknown>;
+          marcoEmCurso = marco;
+          try { pendente = executar(); } finally { marcoEmCurso = null; }
+          const r = await pendente;
           if (marco) await req(A.fecharMarco, { marco }).then(() => { if (opcoes.aoGravar) opcoes.aoGravar(titulo, marco); }, () => null);
           return json(Object.assign({ ok: true }, r && typeof r === "object" ? r : {}));
         } catch (e) {
@@ -224,6 +236,17 @@
       };
       return { tipo: "escrita", titulo, linhas, confirmar: () => (feito = feito || uma()) };
     };
+
+    /** Conta, categoria e perfil que o cartão mostrou (id e nome): sumiu, foi arquivado ou mudou de nome até a
+        confirmação, nada é gravado (D15-03). Dentro do lote, lido do documento de agora */
+    type ExecLote = Parameters<Parameters<ZoZoServico["lote"]>[0]>[0];
+    type Refs = { contaId: Id | null; categoriaId: Id | null; perfilId: Id | null };
+    const marcaRefs = (l: Refs, cs: ContaTela[], ks: CategoriaTela[], ps: PerfilTela[]) => {
+      const c = cs.find((y) => y.id === l.contaId), k = ks.find((y) => y.id === l.categoriaId), p = ps.find((y) => y.id === l.perfilId);
+      return marca([l.contaId, c ? c.nome : null, l.categoriaId, k ? k.nome : null, l.perfilId, p ? p.nome : null]);
+    };
+    const refsAgora = (x: ExecLote, l: Refs) => marcaRefs(l, x(A.getContas).contas || [], x(A.getCategorias).categorias || [],
+      opcoes.perfis() ? (x(A.getPerfis).perfis || []).filter((p) => !p.arquivado) : []);
 
     /** Transação: monta o pedido do serviço e as linhas do resumo (atual: a transação sendo editada) */
     async function transacao(a: Args, atual: LancamentoTela | null) {
@@ -255,12 +278,12 @@
       if (cat) linhas.push(["Categoria", cat.nome]);
       if (perfil) linhas.push(["Perfil", perfil.nome]);
       if (l.notas) linhas.push(["Observação", l.notas]);
-      return { l, precisa, linhas, ruins };
+      return { l, precisa, linhas, ruins, refs: marcaRefs(l, cs, ks, ps) };
     }
 
     const ESCRITA: Record<string, Escrita> = {
       criar_transacao: async (a, g) => {
-        const { l, precisa, linhas, ruins } = await transacao(a, null);
+        const { l, precisa, linhas, ruins, refs } = await transacao(a, null);
         const parcelas = int(a.parcelas, 2, 999), freq = typeof a.recorrencia === "string" && FREQ.includes(a.recorrencia) ? a.recorrencia : undefined;
         if (veio(a.parcelas) && !parcelas) ruins.push("parcelas");
         if (veio(a.recorrencia) && !freq) ruins.push("recorrencia");
@@ -273,6 +296,7 @@
         if (freq) linhas.push(["Repete", (ZoZo.servico.FREQUENCIAS[freq] || { rotulo: freq }).rotulo]);
         // criar e repetir (ou parcelar) numa gravação só: se uma parte falha, nada fica gravado
         return escrita("Criar transação", linhas, () => g((x) => {
+          if (refsAgora(x, l) !== refs) throw vencida();
           const { lancamento } = x(A.createLancamento, { lancamento: l });
           if (parcelas) x(A.tornarRecorrente, { id: lancamento.id, recorrencia: "parcelada", parcelaAtual: 1, parcelaTotal: parcelas, valorTotal: l.valor });
           else if (freq) x(A.tornarRecorrente, { id: lancamento.id, recorrencia: freq });
@@ -283,7 +307,8 @@
         const atual = (await lancamentos()).find((x) => x.id === a.id);
         if (!atual) return { tipo: "leitura", resultado: json({ erro: "transacao_nao_encontrada" }) };
         if (atual.tipo === "fatura" && a.tipo !== undefined) return { tipo: "leitura", resultado: json({ erro: "PAYMENT_TYPE_LOCKED", mensagem: ZoZo.messages.FRIENDLY.PAYMENT_TYPE_LOCKED }) };
-        const { l, precisa, linhas, ruins } = await transacao(a, atual);
+        if (atual.transferencia && a.tipo !== undefined && a.tipo !== "interno") return { tipo: "leitura", resultado: json({ erro: "TRANSFER_LOCKED", mensagem: ZoZo.messages.FRIENDLY.TRANSFER_LOCKED }) };
+        const { l, precisa, linhas, ruins, refs } = await transacao(a, atual);
         const freq = typeof a.recorrencia === "string" && FREQ.includes(a.recorrencia) ? a.recorrencia : undefined;
         if (veio(a.recorrencia) && !freq) ruins.push("recorrencia");
         if (ruins.length) return invalidos(ruins);
@@ -294,21 +319,33 @@
         const base = marcaLanc(atual);
         return escrita("Editar transação", linhas, () => g((x) => {
           const agora = x(A.getLancamentos).lancamentos.find((y) => y.id === atual.id);
-          if (!agora || marcaLanc(agora) !== base) throw vencida();
+          if (!agora || marcaLanc(agora) !== base || refsAgora(x, l) !== refs) throw vencida();
           x(A.updateLancamento, { id: atual.id, lancamento: l });
           if (freq) x(A.tornarRecorrente, { id: atual.id, recorrencia: freq });
           return { id: atual.id };
         }));
       },
       excluir_transacao: async (a, g) => {
-        const atual = (await lancamentos()).find((x) => x.id === a.id);
+        const todas = await lancamentos();
+        const atual = todas.find((x) => x.id === a.id);
         if (!atual) return { tipo: "leitura", resultado: json({ erro: "transacao_nao_encontrada" }) };
         const base = marcaLanc(atual);
-        return escrita("Excluir transação", [["Nome", atual.descricao], ["Valor", F.moeda(atual.valor)], ["Data", dataBr(atual.data)], ["Conta", atual.nomeConta || "Sem conta"]],
+        // o que sai junto (o outro lado da transferência ou do pagamento de fatura) aparece no cartão, e a exclusão confere
+        // no serviço que o alcance continua o mesmo: mudou a conta do outro lado, nada sai (D15-02)
+        const esperado = await impacto("lancamento", atual.id);
+        const linhas: Array<[string, string]> = [["Nome", atual.descricao], ["Valor", F.moeda(atual.valor)], ["Data", dataBr(atual.data)], ["Conta", atual.nomeConta || "Sem conta"]];
+        if (atual.parTransferencia || atual.parFatura) {
+          const cp = (await contas()).find((c) => c.id === atual.contaPar);
+          const par = todas.find((y) => y.id === atual.parTransferencia);
+          linhas.push(["Também sai", atual.parTransferencia
+            ? (par && par.sentido === "entrada" ? "A entrada em " : "A saída de ") + nomeConta(cp) + (par ? " · " + F.moeda(par.valor) : "")
+            : "O abatimento no cartão " + nomeConta(cp)]);
+        }
+        return escrita("Excluir transação", linhas,
           () => g((x) => {
             const agora = x(A.getLancamentos).lancamentos.find((y) => y.id === atual.id);
             if (!agora || marcaLanc(agora) !== base) throw vencida();
-            return x(A.deleteLancamento, { id: atual.id });
+            return x(A.deleteLancamento, { id: atual.id, esperado });
           }));
       },
       excluir_conta: async (a, g) => {
@@ -452,7 +489,7 @@
         if (!achadas.length) return { tipo: "leitura", resultado: json({ erro: "transacoes_nao_encontradas" }) };
         const nomes = achadas.slice(0, 5).map((l) => l.descricao).join(", ") + (achadas.length > 5 ? " e mais " + (achadas.length - 5) : "");
         return escrita("Levar para outra moeda", [["Transações", nomes], ["Para", { BRL: "Real", EUR: "Euro", USD: "Dólar" }[destino] || destino],
-          ["Atenção", "Parcelas, recorrências e divisões vão inteiras. O valor fica igual, sem conversão."]],
+          ["Atenção", "Parcelas, recorrências, divisões, transferências entre contas e pagamentos de fatura vão inteiros, com os dois lados. O valor fica igual, sem conversão."]],
         () => g((x) => x(A.transferirMoeda, { ids: achadas.map((l) => l.id), destino })));
       },
       categorizar_em_lote: async (a, g) => {

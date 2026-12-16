@@ -300,7 +300,7 @@
       const rotuloFatura = (f: RespostasLeitura["getFaturasAPagar"]["faturas"][number]) =>
         (f.mes ? F.mesAno(f.mes + "-01") : "Saldo anterior") + " · " + F.moeda(f.aPagar);
       const opcoesFatura = fp.faturas.map((f) => ({ value: f.mes || "anterior", label: rotuloFatura(f), valor: f.aPagar }));
-      if (opcoesFatura.length > 1) opcoesFatura.push({ value: "", label: "Todas as fechadas · " + F.moeda(fp.fechadas), valor: fp.fechadas });
+      if (opcoesFatura.length > 1) opcoesFatura.push({ value: "", label: "Todas · " + F.moeda(fp.fechadas), valor: fp.fechadas });
       let escolhida = opcoesFatura.length ? opcoesFatura[opcoesFatura.length - 1] : null;
       const contas: ContaTela[] = ((dc && dc.contas) || []).filter((c) => CONTAS_PAGAMENTO.includes(c.tipo) && !c.oculta);
       const perfis: Perfil[] = ((dp && dp.perfis) || []).filter((p) => !p.arquivado);

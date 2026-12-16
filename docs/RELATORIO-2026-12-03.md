@@ -93,7 +93,7 @@ Também corrigi a frase do `CLAUDE.md` que dizia que o formulário era o único 
 
 **2. E-mails autorizados num commit antigo do `wrangler.toml`.** O feedback procede. Os commits do estado inicial até o que removeu a lista tinham dois endereços pessoais no `api/wrangler.toml`. Não havia senha nem chave no trecho, só endereços.
 
-**Decisão: reescrever.** Você reescreveu o histórico em 04/12 (`git filter-branch` só no `api/wrangler.toml` dos commits afetados, depois `push --force` em todos os branches). O código final de cada branch ficou idêntico, e todos os hashes mudaram. Os dois citados antes agora são `577035a` (estado inicial, era `4c2ef62`) e `cd457f8` (remoção da lista, era `15cda20`). O que ainda falta está na seção 10.
+**Decisão: reescrever.** Você reescreveu o histórico em 04/12 (`git filter-branch` só no `api/wrangler.toml` dos commits afetados, depois `push --force` em todos os branches). O código final de cada branch ficou idêntico, e todos os hashes mudaram. Os dois citados antes agora são `577035a` (estado inicial) e `cd457f8` (remoção da lista). O que ainda falta está na seção 10.
 
 **3. As correções de 03/11 não estão na `main`.** Procede. Estão no PR #4 (`correcao-login-e-seguranca`), aberto. O merge e a publicação são seus (seção 8).
 
@@ -128,7 +128,7 @@ Também corrigi a frase do `CLAUDE.md` que dizia que o formulário era o único 
 - **DEZ-07.** Um CSV com milhar separado por espaço ("1 234,56") agora fica de fora e aparece como linha ignorada, em vez de virar um número possivelmente errado.
 - **DEZ-05.** Um lançamento digitado à mão, igual a um item de OFX com FITID, absorve esse item, que conta como repetido. É o mesmo critério que o CSV já usava.
 - **Backup na nuvem ainda sem prova.** O rclone e os segredos estão prontos, mas nenhum backup passou pelo caminho novo. O PR #5 já está na `main`, então o workflow não publica mais artifact.
-- **Commits antigos ainda acessíveis.** Os seis commits com os e-mails continuam abrindo pelo hash no GitHub, por meio dos PRs 1 a 4, até o suporte limpar.
+- **Cópias antigas no GitHub.** O GitHub ainda guarda cópias dos commits anteriores à reescrita, fora de qualquer branch, até o suporte limpar.
 - **D08, D10, D11, D12 e DEZ-11 continuam abertos**, como dívida registrada.
 
 ## 10. Atualização de 04/12/2026
@@ -148,22 +148,12 @@ Também corrigi a frase do `CLAUDE.md` que dizia que o formulário era o único 
 **Histórico reescrito (conferido num clone novo do GitHub)**
 - Branches: nenhum commit alcançável tem os dois endereços. Não há tags nem forks.
 - O endereço de contato do portfólio continua no código e nos metadados dos commits. Ele é público de propósito e não fazia parte da reescrita.
-- O GitHub não deixa atualizar as referências de PRs fechados. Os seis commits antigos continuam abrindo pelo hash, por meio de `refs/pull/1`, `2` e `3/head` e da prévia de merge antiga do PR #4 (`refs/pull/4/merge`). Só o suporte do GitHub remove essas cópias:
-
-| Commit antigo | Assunto | Hash novo |
-|---|---|---|
-| `4c2ef623e9b4f753291a25c726b0d9e57972dcbc` | ZoZo 2.0.0 (estado inicial) | `577035a` |
-| `2c56ffaf11b9f72bbaf2c266fe9cc3cbe126c019` | Corrige login silencioso e reforça segurança | `2054319` |
-| `0376b5f723a245d08a447cfed3e15c504b75e28f` | Login mostra o e-mail do Cloudflare Access | `49b0683` |
-| `bbebfb4820310b5f2ec001b34e9b7532169278cb` | ZoZo 2.1: login próprio, 2FA… | `1cd856e` |
-| `b5b18e67c6888a616a52680ef5a7eb4f04bc4439` | ZoZo 2.2: tela de login nova… | `9b66aa2` |
-| `da69cb5bef77f719219020eb3a31e7c35b6d6f91` | Identidade visual: botões com gradiente… | `2728e85` |
-
+- O GitHub ainda guarda cópias dos commits anteriores à reescrita, fora dos branches. Só o suporte do GitHub remove essas cópias. A lista desses commits fica fora deste relatório.
 - O checkout local foi alinhado ao GitHub. O branch local `backup-sem-artifact` ainda era a versão antiga (mesma árvore) e agora aponta para a reescrita.
 - O ruleset "Noforce" do repositório, desligado para a reescrita, foi religado em 04/12.
 
 **O que fica com você**
-1. Enviar o pedido de remoção de dados sensíveis ao suporte do GitHub, com o repositório, os PRs 1 a 4 e os seis hashes acima.
+1. Enviar o pedido de remoção de dados sensíveis ao suporte do GitHub, com o repositório e a lista dos commits antigos.
 2. ~~Religar o ruleset "Noforce"~~ Feito em 04/12.
 3. ~~Fazer o merge do PR #5~~ Feito em 04/12 (o workflow da `main` não publica mais artifact). **Falta:** rodar o backup à mão, conferir a cópia no Drive e depois apagar os artifacts antigos.
 4. Trocar o token do rclone, como descrito acima.
