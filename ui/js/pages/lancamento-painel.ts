@@ -280,7 +280,8 @@
     }
     /** Transferência entre contas: conta 1 → conta 2. Cada lado lista as contas visíveis, menos a do outro lado */
     function campoDuasContas() {
-      const visiveis = (atual: Id | null | undefined, outra: Id | null | undefined) => contas.filter((c) => (!c.oculta || c.id === atual) && c.id !== outra);
+      // cartão de crédito não entra (abater a fatura é o Pagar fatura); a conta já gravada continua na lista
+      const visiveis = (atual: Id | null | undefined, outra: Id | null | undefined) => contas.filter((c) => c.id === atual || (!c.oculta && c.tipo !== "cartao" && c.id !== outra));
       let origem: Id | null | undefined, destino: Id | null | undefined;
       let trocarOrigem: (c: ContaTela) => void, trocarDestino: (c: ContaTela) => void;
       if (novo) {
@@ -313,7 +314,12 @@
       input.checked = entreContas;
       input.addEventListener("change", () => {
         entreContas = input.checked;
-        if (entreContas) d.sentido = "saida";
+        if (entreContas) {
+          d.sentido = "saida";
+          // a conta de saída também não pode ser um cartão: passa para a primeira conta que serve
+          const atual = contas.find((c) => c.id === d.contaId);
+          if (!atual || atual.tipo === "cartao") d.contaId = (contas.find((c) => !c.oculta && c.tipo !== "cartao") || { id: null }).id;
+        }
         statusEl.textContent = "";
         desenhar();
         corpo.querySelector<HTMLInputElement>("[data-entre-contas]")?.focus();

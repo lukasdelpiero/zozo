@@ -74,6 +74,8 @@
       const page = ctx.router.current();
       return Promise.allSettled([
         ctx.loadData("contas", A.getContas, null, { force: true }),
+        // a moeda pode ter mudado (pelo Zo): a configuração lida de novo aplica o símbolo e os dados dela
+        ctx.loadData("config", A.getConfig, null, { force: true }),
         page ? page.carregar(ctx, true) : null,
       ]);
     },

@@ -66,11 +66,44 @@ test("entre contas: editar um lado muda o outro; cada lado fica com a sua conta 
   // trocar a conta de um lado: vale outra conta, não a do outro lado
   await assert.rejects(t.req(t.A.updateLancamento, { id: saida.id, lancamento: Object.assign({}, base, { valor: 120, contaId: nubank.id }) }), codigo("TRANSFER_ACCOUNTS"));
   await assert.rejects(t.req(t.A.updateLancamento, { id: saida.id, lancamento: Object.assign({}, base, { valor: 120, contaId: null }) }), codigo("TRANSFER_ACCOUNTS"));
-  await t.req(t.A.updateLancamento, { id: saida.id, lancamento: Object.assign({}, base, { valor: 120, perfilId: bia.id, contaId: caixa.id }) });
+  // a Caixa está zerada: a saída não passa para ela até ter saldo
+  const paraCaixa = () => t.req(t.A.updateLancamento, { id: saida.id, lancamento: Object.assign({}, base, { valor: 120, perfilId: bia.id, contaId: caixa.id }) });
+  await assert.rejects(paraCaixa(), codigo("TRANSFER_INSUFFICIENT"));
+  await t.req(t.A.updateConta, { id: caixa.id, saldo: 500 });
+  await paraCaixa();
   ls = await lista();
   assert.deepEqual(ls.map((l) => l.contaId).sort(), [caixa.id, nubank.id].sort());
   assert.equal(await saldo(itau), 1000);
-  assert.equal(await saldo(caixa), -120);
+  assert.equal(await saldo(caixa), 380);
+});
+
+test("entre contas: cartão de crédito não entra em nenhum lado, nem ao criar nem ao editar", async () => {
+  const { t, itau, nubank, criar, lista, base } = await montar();
+  const { conta: visa } = await t.req(t.A.createConta, { conta: { nome: "Visa", tipo: "cartao", saldo: 300 } });
+  await assert.rejects(criar({}, visa.id), codigo("TRANSFER_CARD"));
+  await assert.rejects(criar({ contaId: visa.id }, nubank.id), codigo("TRANSFER_CARD"));
+  assert.equal((await lista()).length, 0);
+  await criar({});
+  const entrada = (await lista()).find((l) => l.contaId === nubank.id);
+  await assert.rejects(t.req(t.A.updateLancamento, { id: entrada.id, lancamento: Object.assign({}, base, { contaId: visa.id }) }), codigo("TRANSFER_CARD"));
+  const saida = (await lista()).find((l) => l.contaId === itau.id);
+  await assert.rejects(t.req(t.A.updateLancamento, { id: saida.id, lancamento: Object.assign({}, base, { contaId: visa.id }) }), codigo("TRANSFER_CARD"));
+  assert.equal((await t.req(t.A.getContas)).contas.find((c) => c.id === visa.id).valor, 300);
+});
+
+test("entre contas: sem saldo na conta de saída nada é gravado, e a mensagem diz qual conta", async () => {
+  const { t, itau, nubank, criar, lista, saldo, base } = await montar();
+  await assert.rejects(criar({ valor: 1000.01 }), (e) => { assert.equal(e.code, "TRANSFER_INSUFFICIENT"); assert.match(e.friendly, /Itaú/); return true; });
+  assert.equal((await lista()).length, 0);
+  assert.equal(await saldo(itau), 1000);
+  await criar({ valor: 1000 });                                               // o saldo inteiro passa
+  assert.equal(await saldo(itau), 0);
+  // editar para mais: só cabe o que esta transferência já tirou (1000), e pelo lado da entrada também
+  const entrada = (await lista()).find((l) => l.contaId === nubank.id);
+  await assert.rejects(t.req(t.A.updateLancamento, { id: entrada.id, lancamento: Object.assign({}, base, { contaId: nubank.id, valor: 1000.5 }) }), codigo("TRANSFER_INSUFFICIENT"));
+  await t.req(t.A.updateLancamento, { id: entrada.id, lancamento: Object.assign({}, base, { contaId: nubank.id, valor: 400 }) });
+  assert.equal(await saldo(itau), 600);
+  assert.equal(await saldo(nubank), 600);
 });
 
 test("entre contas: o tipo não muda (painel, lote e recorrência), e nada é gravado", async () => {

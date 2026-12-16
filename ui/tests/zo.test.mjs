@@ -172,6 +172,36 @@ test("Zo: ajustes e pagamento recebido da fatura só depois de confirmar; a cons
   assert.deepEqual([todos.perfil, todos.so_consulta, todos.a_pagar], ["todos", true, 300]);
 });
 
+test("Zo: listar_contas com tipo traz só as contas daquele tipo (excluir o cartão não oferece a conta corrente)", async () => {
+  const { zo, cartao, banco } = await cenario();
+  const so = async (tipo) => JSON.parse((await zo.executar("listar_contas", args({ tipo }))).resultado).contas.map((c) => c.id);
+  assert.deepEqual(await so("cartao"), [cartao.id]);
+  assert.deepEqual(await so("corrente"), [banco.id]);
+  assert.deepEqual(await so("emprestimo"), []);
+  assert.equal(JSON.parse((await zo.executar("listar_contas", "{}")).resultado).contas.length, 2);
+});
+
+test("Zo: troca a moeda do app com confirmação; sem o multicâmbio, não grava e avisa", async () => {
+  const { t, zo } = await cenario();
+  const moeda = async () => (await t.req(t.A.getConfig)).moeda;
+  // multicâmbio desligado e não pedido junto: nada é gravado
+  assert.equal(JSON.parse((await zo.executar("configurar", args({ moeda: "EUR" }))).resultado).erro, "multicambio_desligado");
+  assert.equal(JSON.parse((await zo.executar("configurar", args({ moeda: "EUR", multicambio: false }))).resultado).erro, "multicambio_desligado");
+  assert.deepEqual(JSON.parse((await zo.executar("configurar", args({ moeda: "JPY" }))).resultado).erro, "dados_invalidos");
+  assert.equal(await moeda(), "BRL");
+  // ligar e trocar de uma vez: o cartão mostra as duas mudanças e só grava no confirmar
+  const r = await zo.executar("configurar", args({ multicambio: true, moeda: "EUR" }));
+  assert.equal(r.tipo, "escrita");
+  assert.deepEqual(JSON.parse(JSON.stringify(r.linhas.map((l) => l[0]))), ["Multicâmbio", "Moeda do app"]);
+  assert.equal(await moeda(), "BRL");
+  await r.confirmar();
+  assert.equal(await moeda(), "EUR");
+  assert.deepEqual(JSON.parse((await zo.executar("configurar", args({ moeda: "EUR" }))).resultado), { ja_esta: "EUR" });
+  const volta = await zo.executar("configurar", args({ moeda: "BRL" }));
+  await volta.confirmar();
+  assert.equal(await moeda(), "BRL");
+});
+
 test("Zo: configurações com confirmação; Pix e ações seguras só pela tela", async () => {
   const { t, zo, chamadas } = await cenario2();
   const cfg = await zo.executar("configurar", args({ orcamento: false }));

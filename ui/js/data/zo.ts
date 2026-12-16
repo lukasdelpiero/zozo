@@ -116,7 +116,8 @@
     /* ---------------- leitura ---------------- */
     const LEITURA: Record<string, (a: Args) => Promise<unknown>> = {
       // moeda: o código ISO dos valores (BRL, USD ou EUR); com o multicâmbio, as leituras mostram só a moeda escolhida
-      listar_contas: async () => ({ moeda: await moeda(), contas: (await contas()).map((c) => ({ id: c.id, nome: c.nome, tipo: c.tipo, saldo: c.valor,
+      // tipo: só as contas daquele tipo (pedido "excluir meu cartão" lista só cartões)
+      listar_contas: async (a) => ({ moeda: await moeda(), contas: (await contas()).filter((c) => typeof a.tipo !== "string" || c.tipo === a.tipo).map((c) => ({ id: c.id, nome: c.nome, tipo: c.tipo, saldo: c.valor,
         ultimos4: c.ultimos4Digitos || undefined, fechamento: c.fechamento || undefined, vencimento: c.vencimento || undefined, oculta: c.oculta || undefined })) }),
       listar_categorias: async () => ({ moeda: await moeda(), categorias: (await categorias()).filter((c) => c.status === "regular")
         .map((c) => ({ id: c.id, nome: c.nome, icone: c.icone, orcamento_mes: c.reservado, gasto_mes: c.gasto, grupo: c.grupo || undefined })) }),
@@ -466,12 +467,21 @@
       },
       configurar: async (a, g) => {
         const multi = typeof a.multicambio === "boolean" ? a.multicambio : undefined, orc = typeof a.orcamento === "boolean" ? a.orcamento : undefined;
-        if (multi === undefined && orc === undefined) return faltam(["multicambio", "orcamento"]);
+        const NOMES_MOEDA: Record<string, string> = { BRL: "Real (R$)", EUR: "Euro (€)", USD: "Dólar (US$)" };
+        const nova = typeof a.moeda === "string" && Object.hasOwn(NOMES_MOEDA, a.moeda) ? a.moeda : undefined;
+        if (veio(a.moeda) && !nova) return invalidos(["moeda"]);
+        if (multi === undefined && orc === undefined && !nova) return faltam(["multicambio", "orcamento", "moeda"]);
+        // trocar a moeda pede o multicâmbio ligado: desligado agora ou no mesmo pedido, nada é gravado
+        if (nova && (multi === false || (multi === undefined && !(await req(A.getConfig)).multicambio)))
+          return { tipo: "leitura", resultado: json({ erro: "multicambio_desligado", dica: "ligue o multicâmbio junto (multicambio true)" }) };
+        if (nova && multi === undefined && (await req(A.getConfig)).moeda === nova) return { tipo: "leitura", resultado: json({ ja_esta: nova }) };
         const linhas: Array<[string, string]> = [];
         if (multi !== undefined) linhas.push(["Multicâmbio", multi ? "Ligar" : "Desligar (tudo volta ao Real, nada é apagado)"]);
+        if (nova) linhas.push(["Moeda do app", NOMES_MOEDA[nova] + ". Os valores não são convertidos: aparecem as transações dessa moeda"]);
         if (orc !== undefined) linhas.push(["Orçamento", orc ? "Ligar" : "Desligar"]);
-        const pedido: Record<string, boolean> = {};
+        const pedido: Record<string, boolean | string> = {};
         if (multi !== undefined) pedido.multicambio = multi;
+        if (nova) pedido.moeda = nova;
         if (orc !== undefined) pedido.orcamentoAtivo = orc;
         return escrita("Configurações", linhas, () => g((x) => { x(A.updateConfig, pedido); return {}; }));
       },

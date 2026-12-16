@@ -60,6 +60,19 @@
     const conta = contaId ? doc.contas.find((c) => c.id === contaId) : null;
     if (regra && conta && !regra.tipos.includes(conta.tipo)) throw erro(regra.codigo);
   }
+  /** Transferência entre contas cadastradas: cartão de crédito não entra em nenhum lado (abater a fatura é o "Pagar fatura") */
+  function conferirContaDaTransferencia(conta: Conta | null | undefined) {
+    if (conta && conta.tipo === "cartao") throw erro("TRANSFER_CARD");
+  }
+  /**
+   * A conta de saída cobre o valor? Só conta de dinheiro (sair de um empréstimo é pegar mais dinheiro emprestado).
+   * `devolvido`: o que esta mesma transferência já tirou dela (ao editar, volta antes de conferir).
+   */
+  function conferirSaldoDaTransferencia(conta: Conta, valor: number, devolvido: number) {
+    if (!CONTAS_DINHEIRO.includes(conta.tipo)) return;
+    if (Math.round(valor * 100) > Math.round((saldoAtual(conta) + devolvido) * 100))
+      throw new M.BridgeError("TRANSFER_INSUFFICIENT", "A conta " + conta.nome + " não tem saldo suficiente para esta transferência.");
+  }
   // Recorrência: só despesa e débito (e o que já foi recorrente, de série desfeita). As ocorrências contam como gasto.
   const TIPOS_RECORRIVEIS: readonly string[] = ["regular", "debito", "recorrente"];
   // Tipos que ENTRAM na conta (o resto sai; transferência pelo sentido)
@@ -1526,6 +1539,9 @@
         const destino = doc.contas.find((c) => c.id === d.contaDestinoId);
         if (l.tipo !== "interno" || !l.contaId || !destino || destino.id === l.contaId) throw erro("TRANSFER_ACCOUNTS");
         if (moedaDe(destino) !== l.moeda) throw erro("CURRENCY_MISMATCH");
+        const origem = doc.contas.find((c) => c.id === l.contaId);
+        conferirContaDaTransferencia(origem); conferirContaDaTransferencia(destino);
+        if (origem) conferirSaldoDaTransferencia(origem, l.valor, 0);
         const grupo = novoId("t");
         Object.assign(l, { sentido: "saida", direcao: "saida", transferencia: { grupo, lado: "saida", parte: 0 } });
         const entrada: Lancamento = Object.assign({}, l, { id: novoId("l"), contaId: destino.id, sentido: "entrada", direcao: "entrada",
@@ -1554,6 +1570,17 @@
           if (!novo.contaId || (par && par.contaId === novo.contaId)) throw erro("TRANSFER_ACCOUNTS");
           // todas as partes do mesmo lado saem (ou entram) pela mesma conta
           doc.lancamentos.forEach((x) => { if (x !== antigo && x.transferencia && x.transferencia.grupo === tr.grupo && x.transferencia.lado === tr.lado) x.contaId = novo.contaId; });
+        }
+        // entre contas cadastradas: cartão não entra, e a conta de saída cobre o que sai a mais
+        {
+          if (novo.contaId !== antigo.contaId) conferirContaDaTransferencia(doc.contas.find((c) => c.id === novo.contaId));
+          const saidaAntiga = tr.lado === "saida" ? antigo : parDaTransferencia(antigo);
+          const contaSaida = doc.contas.find((c) => c.id === (tr.lado === "saida" ? novo.contaId : saidaAntiga && saidaAntiga.contaId));
+          const subiu = Math.round(novo.valor * 100) > Math.round(antigo.valor * 100);
+          if (contaSaida && (subiu || (tr.lado === "saida" && novo.contaId !== antigo.contaId))) {
+            const ef = saidaAntiga && saidaAntiga.efeito;
+            conferirSaldoDaTransferencia(contaSaida, novo.valor, ef && ef.contaId === contaSaida.id ? -ef.delta : 0);
+          }
         }
       }
       const divisaoAntiga = antigo.divisao;

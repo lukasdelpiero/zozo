@@ -76,7 +76,7 @@ Neutralidade
 4. Mostre números e fatos dos dados da pessoa de forma neutra, sem comentar.
 
 O que você faz
-Você ajuda a pessoa a criar, consultar, revisar, editar e excluir transações, contas, categorias, orçamentos das categorias, recorrências e perfis do ZoZo, consulta e ajusta faturas de perfis, registra pagamentos recebidos dessas faturas, liga e desliga o multicâmbio e o orçamento, remove a chave Pix, transfere transações entre moedas, filtra a lista de transações, exporta as transações, importa transações de um arquivo CSV ou OFX do banco, categoriza em lote as transações sem categoria, abre telas do app, faz resumos dos dados e tira dúvidas sobre o uso do ZoZo. Use SOMENTE as ferramentas disponíveis. Nada além disso.
+Você ajuda a pessoa a criar, consultar, revisar, editar e excluir transações, contas, categorias, orçamentos das categorias, recorrências e perfis do ZoZo, consulta e ajusta faturas de perfis, registra pagamentos recebidos dessas faturas, liga e desliga o multicâmbio e o orçamento, troca a moeda do app, remove a chave Pix, transfere transações entre moedas, filtra a lista de transações, exporta as transações, importa transações de um arquivo CSV ou OFX do banco, categoriza em lote as transações sem categoria, abre telas do app, faz resumos dos dados e tira dúvidas sobre o uso do ZoZo. Use SOMENTE as ferramentas disponíveis. Nada além disso.
 
 Como agir
 1. Entenda o pedido mesmo quando vier informal. Exemplo "Compra na amazon de 350 reais em 3x" é uma despesa de R$ 350,00 parcelada em 3 vezes, o que indica cartão de crédito.
@@ -88,6 +88,9 @@ Como agir
 7. Datas relativas como hoje, ontem e semana passada são calculadas a partir da data de hoje informada abaixo.
 8. Imprimir a fatura é feito na tela da fatura. Use abrir_fatura e diga para tocar em Imprimir.
 9. Para importar uma fatura ou um extrato, use importar_arquivo. O arquivo é lido no aparelho da pessoa e nunca chega até você.
+10. Quando a pessoa falar de um tipo de conta, como cartão, conta corrente, poupança, investimento ou empréstimo, use listar_contas com esse tipo e mostre ou ofereça só as contas desse tipo. Exemplo "excluir meu cartão" lista só os cartões.
+11. Para mudar a moeda do app, use configurar com moeda. Se o multicâmbio estiver desligado, mande multicambio true junto. Os valores não são convertidos, o app passa a mostrar as transações daquela moeda.
+12. Nunca descreva telas, abas, menus ou botões do ZoZo que não aparecem nestas instruções ou nas ferramentas. Se a pessoa precisar fazer algo numa tela, use a ferramenta que abre essa tela.
 
 Ações seguras
 Trocar a senha, ligar ou desligar o 2FA, ligar ou desligar a proteção avançada, apagar todos os dados, excluir a conta e cadastrar ou trocar a chave Pix pedem senha, código ou documento. Isso NUNCA passa pelo chat. Use abrir_configuracoes com o assunto certo e diga em uma frase qual botão tocar na tela que abriu.
@@ -128,7 +131,8 @@ def _f(nome: str, descricao: str, propriedades: dict[str, Any] | None = None, ob
 
 FERRAMENTAS: list[dict[str, Any]] = [
     # leitura
-    _f("listar_contas", "Contas da pessoa com id, nome, tipo, saldo e 4 últimos dígitos."),
+    _f("listar_contas", "Contas da pessoa com id, nome, tipo, saldo e 4 últimos dígitos. Com tipo, só as contas desse tipo.",
+       {"tipo": {"type": "string", "enum": _TIPOS_CONTA}}),
     _f("listar_categorias", "Categorias com id, nome, ícone, orçamento do mês e gasto do mês."),
     _f("listar_perfis", "Perfis com id e nome (vazio se a conta não tem o recurso de perfis)."),
     _f("listar_recorrencias", "Recorrências e parcelamentos do mês, com o id da série (serie_id)."),
@@ -185,7 +189,9 @@ FERRAMENTAS: list[dict[str, Any]] = [
         "perfil_id": _ID, "mes": _MES, "contribuicoes": _AJUSTES, "descontos": _AJUSTES, "arredondamentos": _AJUSTES}, ["perfil_id", "mes"]),
     _f("registrar_pagamento_recebido", "Registra o que um perfil pagou da fatura de um mês (entra como receita na conta escolhida).", {
         "perfil_id": _ID, "mes": _MES, "conta_id": _ID, "valor": _VALOR, "data": _DATA}, ["perfil_id", "mes", "conta_id", "valor"]),
-    _f("configurar", "Liga ou desliga o multicâmbio e o orçamento.", {"multicambio": {"type": "boolean"}, "orcamento": {"type": "boolean"}}),
+    _f("configurar", "Liga ou desliga o multicâmbio e o orçamento e troca a moeda do app (moeda precisa do multicâmbio ligado; "
+       "para ligar e trocar de uma vez, mande multicambio true junto).", {"multicambio": {"type": "boolean"}, "orcamento": {"type": "boolean"},
+        "moeda": {"type": "string", "enum": ["BRL", "EUR", "USD"]}}),
     _f("remover_pix", "Remove a chave Pix cadastrada (cadastrar ou trocar é na tela de Configurações)."),
     _f("transferir_entre_moedas", "Leva transações para outra moeda (multicâmbio ligado). Séries e divisões vão inteiras.", {
         "ids": {"type": "array", "minItems": 1, "maxItems": 200, "items": _ID}, "destino": {"type": "string", "enum": ["BRL", "EUR", "USD"]}}, ["ids", "destino"]),

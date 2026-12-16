@@ -185,6 +185,8 @@
     PAYMENT_TYPE_LOCKED: "O pagamento de fatura não muda de tipo. Para corrigir, edite o valor, a data ou a conta, ou exclua o pagamento.",
     TRANSFER_LOCKED: "A transferência entre contas continua sendo uma transferência. Para mudar, exclua e crie de novo.",
     TRANSFER_ACCOUNTS: "Escolha duas contas diferentes para a transferência.",
+    TRANSFER_CARD: "Cartão de crédito não entra na transferência entre contas. Para abater a fatura, use Pagar fatura.",
+    TRANSFER_INSUFFICIENT: "A conta de saída não tem saldo suficiente para esta transferência.",
     DIGITS_INVALID: "Use exatamente 4 números (os últimos dígitos do cartão ou da conta).",
     CARD_CYCLE_INVALID: "Informe o fechamento e o vencimento juntos (dias de 1 a 31).",
     LOAN_INVALID: "Confira o empréstimo: valores de 0 a 1 trilhão, 1º vencimento numa data válida e de 1 a 600 parcelas.",
