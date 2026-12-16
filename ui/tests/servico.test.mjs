@@ -15,8 +15,11 @@ test("débito sai do saldo da conta, acompanha edição e volta ao excluir", asy
   assert.equal(await saldo(t, conta.id), 800);
   await t.req(t.A.updateLancamento, { id: lancamento.id, lancamento: { data: hoje(), descricao: "Padaria", valor: 300, tipo: "debito", contaId: conta.id } });
   assert.equal(await saldo(t, conta.id), 700);                                   // nunca em dobro
-  await t.req(t.A.updateLancamento, { id: lancamento.id, lancamento: { data: hoje(), descricao: "Padaria", valor: 300, tipo: "regular", contaId: conta.id } });
-  assert.equal(await saldo(t, conta.id), 1000);                                  // deixou de ser débito
+  // despesa (regular) fica num cartão: na conta corrente, não vira (e o débito continua)
+  await assert.rejects(t.req(t.A.updateLancamento, { id: lancamento.id, lancamento: { data: hoje(), descricao: "Padaria", valor: 300, tipo: "regular", contaId: conta.id } }), (e) => e.code === "EXPENSE_ACCOUNT");
+  assert.equal(await saldo(t, conta.id), 700);
+  await t.req(t.A.updateLancamento, { id: lancamento.id, lancamento: { data: hoje(), descricao: "Padaria", valor: 300, tipo: "interno", sentido: "entrada", contaId: conta.id } });
+  assert.equal(await saldo(t, conta.id), 1300);                                  // deixou de ser débito
   await t.req(t.A.updateLancamento, { id: lancamento.id, lancamento: { data: hoje(), descricao: "Padaria", valor: 300, tipo: "debito", contaId: conta.id } });
   await t.req(t.A.deleteLancamento, { id: lancamento.id });
   assert.equal(await saldo(t, conta.id), 1000);
@@ -121,7 +124,8 @@ test("multicâmbio: transferir leva a série inteira e troca conta/categoria pel
   const { conta } = await t.req(t.A.createConta, { conta: { nome: "Itaú", tipo: "corrente", saldo: 1000 } });
   const { categoria } = await t.req(t.A.createCategoria, { categoria: { nome: "Casa", reservado: 0 } });
   const deb = (await t.req(t.A.createLancamento, { lancamento: { data: hoje(), descricao: "Padaria", valor: 200, tipo: "debito", contaId: conta.id, categoriaId: categoria.id } })).lancamento;
-  const tv = (await t.req(t.A.createLancamento, { lancamento: { data: hoje(), descricao: "TV", valor: 300, tipo: "regular", contaId: conta.id } })).lancamento;
+  const { conta: cartao } = await t.req(t.A.createConta, { conta: { nome: "Nubank", tipo: "cartao", saldo: 0 } });
+  const tv = (await t.req(t.A.createLancamento, { lancamento: { data: hoje(), descricao: "TV", valor: 300, tipo: "regular", contaId: cartao.id } })).lancamento;
   await t.req(t.A.tornarRecorrente, { id: tv.id, recorrencia: "parcelada", parcelaAtual: 1, parcelaTotal: 3 });
   const parcelas = (await t.req(t.A.getLancamentos)).lancamentos.filter((l) => l.descricao === "TV");
   assert.equal(parcelas.length, 3);
@@ -132,11 +136,12 @@ test("multicâmbio: transferir leva a série inteira e troca conta/categoria pel
   const r = await t.req(t.A.transferirMoeda, { ids: [deb.id, parcelas.find((l) => l.parcelaAtual === 2).id] });
   assert.equal(r.transferidos, 4);
   const usd = await t.req(t.A.getContas);
-  assert.deepEqual(usd.contas.map((c) => [c.nome, c.valor]), [["Itaú", -200]]);              // cópia começa em 0; o débito sai dela
+  assert.deepEqual(usd.contas.map((c) => [c.nome, c.valor]).sort(), [["Itaú", -200], ["Nubank", 300]]);   // cópia começa em 0; o débito sai dela
   const cats = (await t.req(t.A.getCategorias, {})).categorias.map((c) => c.nome);
   assert.ok(cats.includes("Casa"));
   const lista = (await t.req(t.A.getLancamentos)).lancamentos;
-  assert.ok(lista.every((l) => l.contaId === usd.contas[0].id));
+  const contaUsd = (nome) => usd.contas.find((c) => c.nome === nome).id;
+  assert.ok(lista.every((l) => l.contaId === contaUsd(l.descricao === "TV" ? "Nubank" : "Itaú")));
   await t.req(t.A.updateConfig, { moeda: "BRL" });
   assert.equal(await saldo(t, conta.id), 1000);                                    // a conta em Real recebeu o valor de volta
   assert.equal((await t.req(t.A.getLancamentos)).lancamentos.length, 0);
@@ -243,11 +248,16 @@ test("ação em lote: tipo Débito só para transações em conta (não cartão)
   const t = carregar();
   const conta = (await t.req(t.A.createConta, { conta: { nome: "Itaú", tipo: "corrente", saldo: 100 } })).conta;
   const cartao = (await t.req(t.A.createConta, { conta: { nome: "Nubank", tipo: "cartao", saldo: 0 } })).conta;
-  const a = (await t.req(t.A.createLancamento, { lancamento: { data: hoje(), descricao: "a", valor: 10, tipo: "regular", contaId: conta.id } })).lancamento;
+  const a = (await t.req(t.A.createLancamento, { lancamento: { data: hoje(), descricao: "a", valor: 10, tipo: "interno", sentido: "entrada", contaId: conta.id } })).lancamento;
   const b = (await t.req(t.A.createLancamento, { lancamento: { data: hoje(), descricao: "b", valor: 10, tipo: "regular", contaId: cartao.id } })).lancamento;
   await assert.rejects(t.req(t.A.updateLancamentosEmLote, { ids: [a.id, b.id], tipo: "debito" }), (e) => e.code === "DEBIT_ACCOUNT");
   await t.req(t.A.updateLancamentosEmLote, { ids: [a.id], tipo: "debito" });
   assert.equal((await t.req(t.A.getContas)).contas.find((c) => c.id === conta.id).valor, 90);
+  // despesa e estorno ficam num cartão; receita, numa conta de dinheiro: nada muda se uma não serve
+  await assert.rejects(t.req(t.A.updateLancamentosEmLote, { ids: [a.id], tipo: "regular" }), (e) => e.code === "EXPENSE_ACCOUNT");
+  await assert.rejects(t.req(t.A.updateLancamentosEmLote, { ids: [a.id, b.id], tipo: "receita" }), (e) => e.code === "INCOME_ACCOUNT");
+  const ls = (await t.req(t.A.getLancamentos)).lancamentos;
+  assert.deepEqual([ls.find((l) => l.id === a.id).tipo, ls.find((l) => l.id === b.id).tipo], ["debito", "regular"]);
 });
 
 test("cartão: fechamento e vencimento juntos, para todos os meses ou só um mês", async () => {
@@ -385,7 +395,8 @@ test("receita e transferências mudam o saldo da conta; regular não", async () 
   assert.equal(await saldo(t, conta.id), 4000);
   await t.req(t.A.createLancamento, { lancamento: { data: hoje(), descricao: "Para a poupança", valor: 500, tipo: "interno", sentido: "saida", contaId: conta.id } });
   assert.equal(await saldo(t, conta.id), 3500);
-  await t.req(t.A.createLancamento, { lancamento: { data: hoje(), descricao: "Mercado", valor: 80, tipo: "regular", contaId: conta.id } });
+  // regular (despesa) não entra na conta corrente (fica num cartão) e não muda o saldo dela; em dados antigos: teste abaixo
+  await assert.rejects(t.req(t.A.createLancamento, { lancamento: { data: hoje(), descricao: "Mercado", valor: 80, tipo: "regular", contaId: conta.id } }), (e) => e.code === "EXPENSE_ACCOUNT");
   assert.equal(await saldo(t, conta.id), 3500);
   const futuro = new Date(); futuro.setDate(futuro.getDate() + 5);
   await t.req(t.A.createLancamento, { lancamento: { data: futuro.toISOString().slice(0, 10), descricao: "Bônus", valor: 100, tipo: "receita", contaId: conta.id } });
@@ -457,4 +468,39 @@ test("empréstimo: editar a conta sem os dados do contrato não apaga o contrato
   assert.deepEqual(depois.emprestimo, emprestimo);
   await t.req(t.A.updateConta, { id: conta.id, conta: { nome: "Carro novo", tipo: "corrente", saldo: 0 } });
   assert.equal((await t.req(t.A.getContas)).contas.find((c) => c.id === conta.id).emprestimo, null);
+});
+
+test("faturas a pagar: só as fechadas com valor em aberto; pagar uma escolhida abate da mais antiga e anota o mês", async () => {
+  const t = carregar({ recursos: { perfis: false, boleto: false, pix: false, cambio: false } });
+  const fech = diaHoje();
+  const noFechamento = (n) => { const m = mesMais(n), [a, mm] = m.split("-").map(Number); return m + "-" + String(Math.min(fech, new Date(a, mm, 0).getDate())).padStart(2, "0"); };
+  const { conta: banco } = await t.req(t.A.createConta, { conta: { nome: "Itaú", tipo: "corrente", saldo: 400 } });
+  const { conta: cartao } = await t.req(t.A.createConta, { conta: { nome: "Bradesco", tipo: "cartao", saldo: 0, fechamento: fech, vencimento: 10 } });
+  await t.req(t.A.createLancamento, { lancamento: { data: noFechamento(-2), descricao: "Viagem", valor: 300, tipo: "regular", contaId: cartao.id } });
+  await t.req(t.A.createLancamento, { lancamento: { data: noFechamento(-1), descricao: "Mercado", valor: 200, tipo: "regular", contaId: cartao.id } });
+  await t.req(t.A.createLancamento, { lancamento: { data: hoje(), descricao: "Farmácia", valor: 120, tipo: "regular", contaId: cartao.id } });
+  const f = await t.req(t.A.getFaturasAPagar, { id: cartao.id });
+  assert.equal(f.total, 620);
+  assert.equal(f.aberta, 120);                                               // o ciclo aberto não entra na lista
+  assert.equal(f.fechadas, 500);
+  assert.deepEqual(f.faturas.map((x) => [x.mes, x.aPagar]), [[mesMais(-2), 300], [mesMais(-1), 200]]);
+  // a dívida inteira (620) passa do saldo da conta (400), mas a fatura fechada mais antiga (300) não
+  await assert.rejects(t.req(t.A.pagarFatura, { cartaoId: cartao.id, contaId: banco.id, valor: 620 }), (e) => e.code === "INSUFFICIENT_FUNDS");
+  await assert.rejects(t.req(t.A.pagarFatura, { cartaoId: cartao.id, contaId: banco.id, valor: 10, fatura: "2000-01" }), (e) => e.code === "INVOICE_NOT_FOUND");
+  await assert.rejects(t.req(t.A.pagarFatura, { cartaoId: cartao.id, contaId: banco.id, valor: 10, fatura: mesMais(0) }), (e) => e.code === "INVOICE_NOT_FOUND");   // aberta não
+  assert.equal((await t.req(t.A.getLancamentos)).lancamentos.filter((l) => l.tipo === "fatura").length, 0);   // as recusas não gravaram nada
+  const r = await t.req(t.A.pagarFatura, { cartaoId: cartao.id, contaId: banco.id, valor: 300, fatura: mesMais(-2) });
+  assert.match(r.pagamento.notas, /^Pagamento da fatura de \S+ de \d{4} do cartão de crédito Bradesco\.$/);
+  const depois = await t.req(t.A.getFaturasAPagar, { id: cartao.id });
+  assert.deepEqual(depois.faturas.map((x) => [x.mes, x.aPagar]), [[mesMais(-1), 200]]);
+  assert.equal(await saldo(t, banco.id), 100);
+  await assert.rejects(t.req(t.A.getFaturasAPagar, { id: banco.id }), (e) => e.code === "LOAD_FAILED");     // só cartão
+});
+
+test("faturas a pagar: dívida informada à mão ao criar o cartão aparece como saldo anterior", async () => {
+  const t = carregar({ recursos: { perfis: false, boleto: false, pix: false, cambio: false } });
+  const { conta: cartao } = await t.req(t.A.createConta, { conta: { nome: "Visa", tipo: "cartao", saldo: 50 } });
+  const f = await t.req(t.A.getFaturasAPagar, { id: cartao.id });
+  assert.deepEqual(f.faturas.map((x) => [x.mes, x.aPagar]), [[null, 50]]);
+  assert.equal(f.aberta, 0);
 });

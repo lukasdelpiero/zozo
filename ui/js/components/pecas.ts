@@ -9,7 +9,7 @@
    por contexto ([&_.cat-pill]:… nas linhas) se apoiam nelas.
    Classes sempre escritas por inteiro (o Tailwind só gera o que lê).
    ============================================================= */
-(function (ZoZo: ZoZoGlobal) {
+const classes = (function (ZoZo: ZoZoGlobal) {
   "use strict";
 
   // Etiqueta de perfil e pílula de categoria: fundo na cor (14%/12%), texto no mesmo tom mais escuro
@@ -72,7 +72,9 @@
   const LP_BOTAO_CINZA = "tw:inline-flex tw:items-center tw:gap-1.5 tw:px-1.5 tw:py-0 tw:[border:0] tw:rounded-lg tw:bg-transparent tw:text-zz-cinza "
     + "tw:text-[.8125rem] tw:font-[550] tw:hover:bg-zz-surface-hover tw:hover:text-zz-text";
   const LP_CAMPO = "tw:border tw:border-transparent tw:rounded-lg tw:bg-transparent tw:text-[20px] tw:font-[550] tw:tracking-[-0.01em] tw:text-zz-text tw:py-0.5 tw:px-1.5 "
-    + "tw:min-w-0 tw:outline-none tw:focus:[box-shadow:none]";
+    + "tw:min-w-0 tw:outline-none tw:focus:[box-shadow:none] "
+    // sem outline, o foco precisa aparecer: a borda (já reservada, transparente) ganha a cor de foco, sem mexer no layout
+    + "tw:focus-visible:border-[color:var(--color-focus)]";
 
   const P = {
     /* Etiqueta de perfil (UI.Tag) — tag--upper: maiúsculas (listas e painéis) */
@@ -155,16 +157,16 @@
     vazioTexto: "tw:text-[15px]",
 
     /* Avisos (toasts): só erros e avisos aparecem */
-    aviso: "toast tw:flex tw:items-start tw:gap-2.5 tw:w-max tw:max-w-full tw:py-[11px] tw:px-4 tw:rounded-xl tw:bg-zz-surface tw:bg-[linear-gradient(var(--color-aviso-alerta-fundo),var(--color-aviso-alerta-fundo))] tw:text-(--color-aviso-alerta) tw:text-[14px] "
+    aviso: "toast tw:flex tw:items-start tw:gap-2.5 tw:w-max tw:max-w-full tw:py-[11px] tw:px-4 tw:rounded-xl tw:bg-zz-surface tw:bg-[linear-gradient(var(--color-aviso-alerta-fundo),var(--color-aviso-alerta-fundo))] tw:text-(--color-aviso-alerta-texto) tw:[&_svg]:text-(--color-aviso-alerta) tw:text-[14px] "
       + "tw:font-[450] tw:leading-[1.45] tw:text-left tw:[box-shadow:var(--shadow-popover)] tw:opacity-0 tw:[transform:translateY(8px)] "
       + "tw:[transition:opacity_var(--duration-medium)_var(--easing),transform_var(--duration-medium)_var(--easing)] tw:[&.is-visible]:opacity-100 "
       + "tw:[&.is-visible]:[transform:none]",
-    avisoErro: "toast tw:flex tw:items-start tw:gap-2.5 tw:w-max tw:max-w-full tw:py-[11px] tw:px-4 tw:rounded-xl tw:bg-zz-surface tw:bg-[linear-gradient(var(--color-aviso-erro-fundo),var(--color-aviso-erro-fundo))] tw:text-(--color-aviso-erro) tw:text-[14px] "
+    avisoErro: "toast tw:flex tw:items-start tw:gap-2.5 tw:w-max tw:max-w-full tw:py-[11px] tw:px-4 tw:rounded-xl tw:bg-zz-surface tw:bg-[linear-gradient(var(--color-aviso-erro-fundo),var(--color-aviso-erro-fundo))] tw:text-(--color-aviso-erro-texto) tw:[&_svg]:text-(--color-aviso-erro) tw:text-[14px] "
       + "tw:font-[450] tw:leading-[1.45] tw:text-left tw:[box-shadow:var(--shadow-popover)] tw:opacity-0 tw:[transform:translateY(8px)] "
       + "tw:[transition:opacity_var(--duration-medium)_var(--easing),transform_var(--duration-medium)_var(--easing)] tw:[&.is-visible]:opacity-100 "
       + "tw:[&.is-visible]:[transform:none]",
     // fundo: a cor translúcida pedida por cima do branco (o aviso flutua sobre a página e não pode ficar transparente)
-    avisoSucesso: "toast tw:flex tw:items-start tw:gap-2.5 tw:w-max tw:max-w-full tw:py-[11px] tw:px-4 tw:rounded-xl tw:bg-zz-surface tw:bg-[linear-gradient(var(--color-aviso-sucesso-fundo),var(--color-aviso-sucesso-fundo))] tw:text-(--color-aviso-sucesso) tw:text-[14px] "
+    avisoSucesso: "toast tw:flex tw:items-start tw:gap-2.5 tw:w-max tw:max-w-full tw:py-[11px] tw:px-4 tw:rounded-xl tw:bg-zz-surface tw:bg-[linear-gradient(var(--color-aviso-sucesso-fundo),var(--color-aviso-sucesso-fundo))] tw:text-(--color-aviso-sucesso-texto) tw:[&_svg]:text-(--color-aviso-sucesso) tw:text-[14px] "
       + "tw:font-[450] tw:leading-[1.45] tw:text-left tw:[box-shadow:var(--shadow-popover)] tw:opacity-0 tw:[transform:translateY(8px)] "
       + "tw:[transition:opacity_var(--duration-medium)_var(--easing),transform_var(--duration-medium)_var(--easing)] tw:[&.is-visible]:opacity-100 "
       + "tw:[&.is-visible]:[transform:none]",
@@ -353,9 +355,11 @@
     phExtra: "tw:text-right tw:text-[13px] tw:text-zz-secondary",
 
     /* ---------- Edição no lugar (components/inline.ts) e ícone escolhível ----------
-       Edição "invisível": sem borda, fundo ou destaque, nem com foco — só o cursor de texto indica */
+       Edição discreta: sem borda nem fundo; com o foco, a borda (já reservada, transparente) ganha a cor de foco,
+       sem mexer no layout (WCAG 2.4.7; auditoria de UI de 03/12, D01) */
     noLugar: "inline-input tw:base:min-w-0 tw:base:w-full tw:base:py-0.5 tw:base:px-1.5 tw:base:-ml-[7px] tw:base:border tw:base:border-transparent tw:base:rounded-lg "
-      + "tw:base:bg-transparent tw:base:[font:inherit] tw:base:text-inherit tw:base:text-ellipsis tw:base:outline-none tw:base:focus:[box-shadow:none]",
+      + "tw:base:bg-transparent tw:base:[font:inherit] tw:base:text-inherit tw:base:text-ellipsis tw:base:outline-none tw:base:focus:[box-shadow:none] "
+      + "tw:focus-visible:border-[color:var(--color-focus)]",
     noLugarValor: "tw:base:text-right tw:base:ml-0 tw:base:-mr-[7px]",
     // nome do usuário nas Configurações: 220 px alinhado à direita; até 700 px ocupa a linha toda
     cfgNoLugar: "tw:w-[220px] tw:text-right tw:ml-0 tw:-mr-[7px] tw:text-[13px] tw:font-[550] tw:ate700:w-full tw:ate700:text-left tw:ate700:m-0",
@@ -390,6 +394,15 @@
       + "tw:[&>span:not(.lp-account-dot)]:text-ellipsis tw:[&>span:not(.lp-account-dot)]:whitespace-nowrap tw:[&>svg]:flex-none",
     lpContaPonto: "lp-account-dot tw:size-[9px] tw:rounded-[50%] tw:flex-none",
     lpContaLinha: "tw:inline-flex tw:items-center tw:gap-0.5 tw:min-w-0 tw:max-w-full",
+    // Transferência entre contas: conta de origem → conta de destino, na mesma linha (a seta com a cor do texto das contas)
+    lpContasPar: "tw:flex tw:items-center tw:min-w-0 tw:max-w-full",
+    lpContasSeta: "tw:flex-none tw:mx-2.5 tw:text-zz-cinza",
+    // "Entre contas cadastradas": a caixa no lugar do ponto da conta (mesmo tamanho e mesma posição) e o texto onde começa o nome
+    lpEntreContas: "tw:relative tw:self-start tw:inline-flex tw:items-center tw:gap-1.5 tw:h-6 tw:cursor-pointer tw:text-zz-cinza tw:text-[.8125rem] tw:font-[550] tw:hover:text-zz-text",
+    lpEntreContasEntrada: "tw:peer tw:absolute tw:left-0 tw:top-1/2 tw:-translate-y-1/2 tw:size-[9px] tw:m-0 tw:opacity-0 tw:cursor-pointer",
+    lpEntreContasQuadro: "tw:size-[9px] tw:flex-none tw:grid tw:place-items-center tw:border tw:border-zz-border-strong tw:rounded-[2px] tw:bg-zz-surface tw:text-transparent "
+      + "tw:peer-checked:bg-zz-primary tw:peer-checked:border-zz-primary tw:peer-checked:text-white "
+      + "tw:peer-focus-visible:outline-2 tw:peer-focus-visible:outline-[color:var(--color-focus)] tw:peer-focus-visible:outline-offset-2",
     lpSub: LP_BOTAO + " tw:self-end tw:h-6 tw:-mr-1.5",
     lpNome: LP_CAMPO + " tw:-ml-[7px] tw:text-ellipsis tw:placeholder:text-zz-cinza",
     lpValor: LP_CAMPO + " tw:w-[170px] tw:text-right tw:-mr-[7px] tw:[&.money--income]:text-(--color-income) tw:gaveta:text-left",
@@ -496,4 +509,8 @@
 
   ZoZo.pecas = P;
   ZoZo.pecasFn = { botao, botaoIcone };
+  return P;
 })(window.ZoZo);
+
+/** Nomes FECHADOS do mapa (globais.d.ts): ZoZo.pecas.nomeErrado não compila (auditoria de UI/UX 03/11, F09) */
+export type ClassesPecas = typeof classes;

@@ -17,7 +17,8 @@ async function cenario(t, cartaoExtra = {}) {
   const { perfil } = await t.req(t.A.createPerfil, { perfil: { nome: "Mãe" } });
   return { cartao, banco, perfil };
 }
-const fatura = (t, perfilId, mes, ano) => t.req(t.A.getBoletoData, { perfilId, mes, ano });
+// mês atual em cartão sem fechamento = fatura em aberto: estes testes conferem o que entra com "Incluir valores em aberto"
+const fatura = (t, perfilId, mes, ano) => t.req(t.A.getBoletoData, { perfilId, mes, ano, incluirAberto: true });
 
 test("fatura: pagar o cartão (Pagar fatura, transferência de entrada, Receita à mão e o formato antigo) não abate a cobrança do perfil", async () => {
   const t = carregar();
@@ -28,11 +29,16 @@ test("fatura: pagar o cartão (Pagar fatura, transferência de entrada, Receita 
   await t.req(t.A.createLancamento, lanc({ data: dia, descricao: "Estorno loja", valor: 20, contaId: cartao.id, perfilId: perfil.id, tipo: "estorno" }));
   await t.req(t.A.pagarFatura, { cartaoId: cartao.id, contaId: banco.id, valor: 100, perfilId: perfil.id });
   await t.req(t.A.createLancamento, lanc({ data: dia, descricao: "Transferência para o cartão", valor: 50, contaId: cartao.id, perfilId: perfil.id, tipo: "interno", sentido: "entrada" }));
+  // Receita no cartão já não se cria (INCOME_ACCOUNT), mas existe em dados antigos: gravada antes da regra num cartão
+  // que era outro tipo de conta. Aqui: lançada numa conta que depois vira o cartão "Visa antigo"
+  await assert.rejects(t.req(t.A.createLancamento, lanc({ data: dia, descricao: "Fatura", valor: 1, contaId: cartao.id, perfilId: perfil.id, tipo: "receita" })), codigo("INCOME_ACCOUNT"));
+  const { conta: antigo } = await t.req(t.A.createConta, { conta: { nome: "Visa antigo", tipo: "corrente", saldo: 0 } });
   // pagamento gravado antes da marca (3.17): reconhecido pelo texto que o "Pagar fatura" gerava
-  await t.req(t.A.createLancamento, lanc({ data: dia, descricao: "Pagamento fatura", valor: 70, contaId: cartao.id, perfilId: perfil.id, tipo: "receita",
+  await t.req(t.A.createLancamento, lanc({ data: dia, descricao: "Pagamento fatura", valor: 70, contaId: antigo.id, perfilId: perfil.id, tipo: "receita",
     notas: "Pagamento da fatura do cartão de crédito Visa." }));
   // pagamento lançado à mão como Receita no cartão, sem marca nem texto: também não é gasto
-  await t.req(t.A.createLancamento, lanc({ data: dia, descricao: "Fatura", valor: 7022.87, contaId: cartao.id, perfilId: perfil.id, tipo: "receita" }));
+  await t.req(t.A.createLancamento, lanc({ data: dia, descricao: "Fatura", valor: 7022.87, contaId: antigo.id, perfilId: perfil.id, tipo: "receita" }));
+  await t.req(t.A.updateConta, { id: antigo.id, nome: "Visa antigo", tipo: "cartao" });
   const f = await fatura(t, perfil.id, mes, ano);
   assert.deepEqual(f.lancamentos.map((l) => l.descricao).sort(), ["Estorno loja", "Mercado"]);
   assert.equal(t.Z.servico.calcularFatura(f).total, 280);                       // 300 − estorno 20
@@ -40,7 +46,7 @@ test("fatura: pagar o cartão (Pagar fatura, transferência de entrada, Receita 
   const pag = (await t.req(t.A.getLancamentos)).lancamentos.find((l) => l.tipo === "fatura");
   await t.req(t.A.updateLancamento, { id: pag.id, lancamento: { data: dia, descricao: "Pagamento fatura", valor: 90, tipo: "fatura", contaId: banco.id, perfilId: perfil.id } });
   assert.equal((await fatura(t, perfil.id, mes, ano)).lancamentos.length, 2);
-  assert.equal((await t.req(t.A.getBoletoData, { perfilId: "todos", mes, ano })).lancamentos.length, 2);
+  assert.equal((await t.req(t.A.getBoletoData, { perfilId: "todos", mes, ano, incluirAberto: true })).lancamentos.length, 2);
 });
 
 test("fatura: ciclo do dia seguinte ao fechamento anterior até o dia do fechamento; sem fechamento, o mês", async () => {
@@ -75,7 +81,7 @@ test("fatura: perfil Todos e escolha do cartão (Todos ou um); com Todos ou um c
   await compra("Master Mãe", master.id, perfil.id);
   await compra("Visa Bia", cartao.id, bia.id);
   await compra("Visa sem perfil", cartao.id, null);
-  await compra("Na conta", banco.id, perfil.id);
+  await t.req(t.A.createLancamento, lanc({ data: "2025-03-10", descricao: "Na conta", contaId: banco.id, perfilId: perfil.id, tipo: "debito" }));
   await t.req(t.A.salvarFatura, { perfilId: perfil.id, mes: 3, ano: 2025, descontos: [{ descricao: "Desconto", valor: 1 }] });
   const nomes = (f) => f.lancamentos.map((l) => l.descricao).sort();
   // um perfil, todos os cartões: os dois cartões dele, com os ajustes guardados
